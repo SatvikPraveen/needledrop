@@ -1,0 +1,9 @@
+Needledrop
+Copyright 2026 Satvik Praveen
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Needledrop bundles no third-party software. It starts ffmpeg, ffprobe and
+yt-dlp, which are separate programs that you install yourself; each is
+distributed by its own project under its own licence, and none of them is
+part of this product.

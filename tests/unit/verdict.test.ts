@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ExportResult } from '../../shared/protocol.ts';
-import { dbfs, exportVerdict, hostOf, roundingBound, sourceNote } from '../../src/ui/verdict.ts';
+import type { MixExportResult } from '../../shared/mix.ts';
+import { db, dbfs, exportVerdict, hostOf, levelNote, mixVerdict, roundingBound, sourceNote } from '../../src/ui/verdict.ts';
 
 const base: ExportResult = {
   id: 'abc',
@@ -70,5 +71,72 @@ describe('notes', () => {
     expect(dbfs(0.5)).toBe('−6.0 dBFS');
     expect(roundingBound(44100)).toBe('11.3 µs');
     expect(roundingBound(48000)).toBe('10.4 µs');
+  });
+});
+
+describe('mixVerdict', () => {
+  const mix: MixExportResult = {
+    id: 'abc',
+    filename: 'mix.wav',
+    bytes: 1,
+    sha256: '',
+    format: 'wav',
+    quality: 'f32',
+    sampleRate: 44100,
+    channels: 2,
+    frames: 66_150,
+    peak: 0.5,
+    masterGainDb: 0,
+    protectionGainDb: 0,
+    overSamples: 0,
+    clips: [],
+    verification: { inputFrames: 66_150, sampleRate: 44100, channels: 2, expectedFrames: 66_150, decodedFrames: 66_150, compared: { identical: true, maxAbsDiff: 0, snrDb: null } },
+  };
+  const lossy = { identical: false, maxAbsDiff: 0.02, snrDb: 35.2 };
+
+  it('an identical file says so, with the measured level', () => {
+    expect(mixVerdict(mix)).toEqual({ level: 'ok', text: 'Checked by decoding the file again: all 66,150 frames are identical to the mix. Its highest sample is at −6.0 dBFS.' });
+  });
+
+  it('a lossy file has the exact length and is measured against the mix', () => {
+    const v = mixVerdict({ ...mix, format: 'mp3', quality: '320', verification: { ...mix.verification, compared: lossy } });
+    expect(v.level).toBe('note');
+    expect(v.text).toBe('Checked by decoding the file again: it holds 66,150 frames, the exact length. MP3 is lossy, so sample values differ. Measured against the mix, the signal-to-noise ratio is 35.2 dB. Its highest sample is at −6.0 dBFS.');
+  });
+
+  it('a resampled file names the frames of the mix, not of a source', () => {
+    const v = mixVerdict({ ...mix, format: 'opus', quality: '128', verification: { ...mix.verification, sampleRate: 48000, expectedFrames: 72_000, decodedFrames: 72_000, compared: null } });
+    expect(v.text).toContain('it holds 72,000 frames at 48,000 Hz, the exact length of the 66,150 frames of the mix after resampling from 44,100 Hz');
+  });
+
+  it('says when the mix was lowered to avoid clipping', () => {
+    const v = mixVerdict({ ...mix, peak: 0.98855, protectionGainDb: -3.62 });
+    expect(v.level).toBe('ok');
+    expect(v.text).toContain('Its highest sample is at −0.1 dBFS. The whole mix was lowered by 3.6 dB to keep it below full scale.');
+  });
+
+  it('samples above full scale: kept by a float file, a warning for every other format', () => {
+    const over = { ...mix, peak: 1.5, overSamples: 8820 };
+    const float = mixVerdict(over);
+    expect(float.level).toBe('ok');
+    expect(float.text).toContain('Its highest sample is at 3.5 dBFS. 8,820 of its samples are above full scale. A 32-bit float file keeps them as they are; a player or an integer format clips them.');
+    const flac = mixVerdict({ ...over, format: 'flac', quality: '16', verification: { ...mix.verification, compared: { identical: false, maxAbsDiff: 0.5, snrDb: 12 } } });
+    expect(flac.level).toBe('warn');
+    expect(flac.text).toContain('In this file they are clipped. Lower the mix gain, or turn on “Avoid clipping”.');
+    const mp3 = mixVerdict({ ...over, format: 'mp3', quality: '320', verification: { ...mix.verification, compared: lossy } });
+    expect(mp3.level).toBe('warn');
+    expect(mp3.text).toContain('A lossy file distorts or clips there.');
+  });
+
+  it('a wrong length outranks everything else', () => {
+    const v = mixVerdict({ ...mix, overSamples: 3, peak: 1.2, verification: { ...mix.verification, decodedFrames: 66_100 } });
+    expect(v.level).toBe('warn');
+    expect(v.text).toContain('it holds 66,100 frames where 66,150 were expected, 50 fewer');
+  });
+
+  it('levels and gains read with a proper minus sign', () => {
+    expect(db(-3.5)).toBe('−3.5 dB');
+    expect(db(2)).toBe('+2.0 dB');
+    expect(levelNote({ peak: 0, protectionGainDb: 0, overSamples: 0 })).toBe('It is silent.');
   });
 });

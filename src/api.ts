@@ -5,6 +5,7 @@
  * The copy on GitHub Pages is built with VITE_API_BASE=http://127.0.0.1:4317: it
  * is only the interface, and calls the server running on the visitor's own machine.
  */
+import type { MixDoc, MixExportRequest, MixExportResult, MixRender } from '../shared/mix.ts';
 import type { CookieBrowser, ExportRequest, ExportResult, Health, SourceInfo } from '../shared/protocol.ts';
 
 export const API_BASE: string = (import.meta.env['VITE_API_BASE'] as string | undefined) ?? '';
@@ -54,6 +55,17 @@ async function floats(path: string, signal?: AbortSignal): Promise<Float32Array>
   return new Float32Array(await res.arrayBuffer());
 }
 
+async function blob(path: string): Promise<Blob> {
+  let res: Response;
+  try {
+    res = await fetch(API_BASE + path);
+  } catch {
+    throw new Unreachable(UNREACHABLE);
+  }
+  if (!res.ok) return fail(res);
+  return res.blob();
+}
+
 const post = (body: unknown): RequestInit => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
 export const api = {
@@ -62,7 +74,7 @@ export const api = {
   source: (id: string) => call<SourceInfo>(`/api/sources/${id}`),
   addUrl: (url: string, cookiesFromBrowser: CookieBrowser | null) => call<SourceInfo>('/api/sources', post({ url, cookiesFromBrowser })),
   upload: (file: File) => call<SourceInfo>(`/api/sources/upload?name=${encodeURIComponent(file.name)}`, { method: 'PUT', body: file }),
-  remove: (id: string) => call<{ ok: true }>(`/api/sources/${id}`, { method: 'DELETE' }),
+  remove: (id: string) => call<{ ok: true; removedClips: number }>(`/api/sources/${id}`, { method: 'DELETE' }),
   /** Lowest and highest sample of each of `buckets` slices of [start, end): [lo0, hi0, lo1, hi1, ...]. */
   peaks: (id: string, start: number, end: number, buckets: number, signal?: AbortSignal) =>
     floats(`/api/sources/${id}/peaks?start=${start}&end=${end}&buckets=${buckets}`, signal),
@@ -72,14 +84,25 @@ export const api = {
   export: (id: string, req: ExportRequest) => call<ExportResult>(`/api/sources/${id}/exports`, post(req)),
   exportUrl: (id: string, exportId: string, download = false) => `${API_BASE}/api/sources/${id}/exports/${exportId}${download ? '?download' : ''}`,
   /** The bytes of an exported file. */
-  exportBlob: async (id: string, exportId: string): Promise<Blob> => {
+  exportBlob: (id: string, exportId: string) => blob(`/api/sources/${id}/exports/${exportId}`),
+
+  mix: () => call<MixDoc>('/api/mix'),
+  saveMix: (doc: MixDoc) => call<MixDoc>('/api/mix', { ...post(doc), method: 'PUT' }),
+  /** The mix as it would be exported: interleaved floats, and what rendering it measured. */
+  previewMix: async (doc: MixDoc, signal: AbortSignal): Promise<{ data: Float32Array; render: MixRender }> => {
     let res: Response;
     try {
-      res = await fetch(`${API_BASE}/api/sources/${id}/exports/${exportId}`);
-    } catch {
+      res = await fetch(`${API_BASE}/api/mix/preview`, { ...post(doc), signal });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
       throw new Unreachable(UNREACHABLE);
     }
     if (!res.ok) return fail(res);
-    return res.blob();
+    const render = JSON.parse(res.headers.get('x-needledrop-render') ?? 'null') as MixRender | null;
+    if (!render) throw new ApiError('The server did not say what it rendered.');
+    return { data: new Float32Array(await res.arrayBuffer()), render };
   },
+  exportMix: (req: MixExportRequest) => call<MixExportResult>('/api/mix/exports', post(req)),
+  mixExportUrl: (exportId: string, download = false) => `${API_BASE}/api/mix/exports/${exportId}${download ? '?download' : ''}`,
+  mixExportBlob: (exportId: string) => blob(`/api/mix/exports/${exportId}`),
 };

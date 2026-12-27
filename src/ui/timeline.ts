@@ -33,7 +33,9 @@ export interface TimelineOptions {
 }
 
 const RULER = 22;
-const ROW = 46;
+const ROW = 58;
+/** Height of the strip at the top of a block that holds its name; the wave is drawn below it. */
+const LABEL = 15;
 const PAD = 4;
 /** A dragged edge within this many pixels of another edge takes its frame. */
 const SNAP_PX = 6;
@@ -253,8 +255,8 @@ export class MixTimeline {
       const peaks = this.peaksOf(c, x1 - x0);
       if (peaks) {
         const buckets = peaks.length / 2;
-        const mid = top + height / 2;
-        const half = height / 2 - 2;
+        const half = (height - LABEL) / 2 - 2;
+        const mid = top + LABEL + half + 1;
         g.fillStyle = this.colors.wave;
         const first = Math.max(0, Math.floor(x0));
         const last = Math.min(w, Math.ceil(x1));
@@ -277,7 +279,7 @@ export class MixTimeline {
       g.rect(x0, top, Math.max(x1 - x0, 0), height);
       g.clip();
       g.fillStyle = this.colors.ink;
-      g.fillText(c.label, x0 + 6, top + 9);
+      g.fillText(c.label, x0 + 6, top + LABEL / 2 + 1);
       g.restore();
     }
 

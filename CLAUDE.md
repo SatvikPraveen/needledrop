@@ -18,7 +18,12 @@ calls the server on the visitor's machine.
 - Vite + TypeScript + vanilla DOM. No UI framework. Server code must run under Node's type stripping (erasable syntax only).
 - Tests must pass before any commit: `npm test` and `npm run test:e2e`.
 - GitHub Actions: `ci.yml` (tests, one Linux job) and `pages.yml` (tests, then deploy). Keep it to Linux runners
-  and no scheduled runs. Merge by fast-forward so every commit keeps the owner's author address.
+  and no scheduled runs.
+- `main` is protected by the ruleset `main-branch-protection`, the same rules as airgap: no deletion, no force
+  push, changes arrive through a pull request with every review thread resolved, and the CI job
+  "typecheck, unit, integration (ffmpeg + yt-dlp), e2e (chromium)" must pass on a branch that is up to date
+  with `main`. Nobody bypasses it. If that job is renamed in `ci.yml`, change the ruleset in the same pull request.
+- Commit often, in small steps, with a message that says what changed and why.
 
 ## Wording
 Say "exact to one sample" for the cut. For a typed time say it is rounded to the nearest sample

@@ -193,7 +193,7 @@ not running yet.
 
 GitHub Actions runs the same suites on one Linux runner with ffmpeg 9.1, yt-dlp and Playwright's
 Chromium: for every pull request (`ci.yml`), and for every push to `main` before the page is
-deployed (`pages.yml`).
+deployed (`pages.yml`). `main` accepts changes only through a pull request whose CI job has passed.
 
 ## Development
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { encoderArgs, fadeGain, outputRate, safeFileName, validateRequest } from '../../server/export.ts';
 import { parseRange } from '../../server/http.ts';
 import { floatTo16, wav16Header } from '../../server/pcm.ts';
+import { isPlaylist } from '../../server/store.ts';
 import { ffmpegNote } from '../../server/tools.ts';
 
 describe('parseRange', () => {
@@ -25,6 +26,19 @@ describe('ffmpeg version', () => {
     expect(ffmpegNote('N-118000-gabcdef')).toBeNull();
     expect(ffmpegNote('8.0.1-3ubuntu2')).toContain('This is ffmpeg 8.0.1-3ubuntu2');
     expect(ffmpegNote('6.1.1')).toContain('brew upgrade ffmpeg');
+  });
+});
+
+describe('isPlaylist', () => {
+  it.each(['#EXTM3U\n#EXTINF:1,\n/etc/passwd\n', '\uFEFF#EXTM3U\n', '  \nffconcat version 1.0\nfile /etc/passwd\n', '[playlist]\nFile1=x', '<?xml version="1.0"?>\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011">', '<smil>', '<ASX version="3.0">', 'v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\n'])('refuses %j', (text) => {
+    expect(isPlaylist(Buffer.from(text))).toBe(true);
+  });
+  it('lets audio through', () => {
+    expect(isPlaylist(Buffer.from('RIFF\u0000\u0000\u0000\u0000WAVEfmt '))).toBe(false);
+    expect(isPlaylist(Buffer.from('fLaC'))).toBe(false);
+    expect(isPlaylist(Buffer.from('ID3\u0004'))).toBe(false);
+    expect(isPlaylist(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))).toBe(false);
+    expect(isPlaylist(Buffer.alloc(0))).toBe(false);
   });
 });
 

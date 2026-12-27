@@ -237,6 +237,22 @@ describe('what cannot be loaded says why', () => {
     expect(info.error).toMatch(/not a media file|no audio/i);
   });
 
+  // ffmpeg 9.1 refuses both of these by itself; the test pins that Needledrop refuses them first, with its own reason.
+  it('a playlist that points at a real audio file on this machine is refused before any tool opens it', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    const path = await import('node:path');
+    const target = path.join(rig.tmp, 'private.wav');
+    await writeFile(target, signalWav(8000, 8000, 1, 16));
+    for (const [name, text] of [
+      ['list.m3u8', `#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\n${target}\n#EXT-X-ENDLIST\n`],
+      ['list.txt', `ffconcat version 1.0\nfile '${target}'\n`],
+    ] as const) {
+      const info = await upload(rig, name, Buffer.from(text));
+      expect([name, info.state, info.frames]).toEqual([name, 'error', 0]);
+      expect(info.error).toMatch(/playlist, not audio/);
+    }
+  });
+
   it('a range outside the source', async () => {
     const info = await upload(rig, 'tiny.wav', signalWav(1000, 8000, 1, 16));
     const res = await fetch(`${rig.origin}/api/sources/${info.id}/exports`, {

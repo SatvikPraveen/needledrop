@@ -39,6 +39,19 @@ export class UserError extends Error {
   }
 }
 
+/**
+ * A playlist or manifest is a list of other files and addresses to open, not
+ * audio. ffmpeg has its own guards for these (9.1 refused an ffconcat file with
+ * an absolute path as "unsafe file name", and an HLS playlist whose segment was
+ * a .wav), but those guards differ between versions and between playlist kinds.
+ * Needledrop does not depend on them: a playlist is refused, with a reason,
+ * before ffprobe or ffmpeg opens it.
+ */
+export function isPlaylist(head: Buffer): boolean {
+  const text = head.toString('latin1').replace(/^\uFEFF|^\xEF\xBB\xBF/, '').trimStart();
+  return /^#EXTM3U/i.test(text) || /^ffconcat version/i.test(text) || /^\[playlist\]/i.test(text) || /<MPD[\s>]/.test(text) || /<smil[\s>]/i.test(text) || /<asx[\s>]/i.test(text) || /^v=0\r?\n/.test(text);
+}
+
 const LOSSLESS = /^(flac|alac|wavpack|ape|tta|mlp|truehd|tak|wmalossless|pcm_[suf]\d+(le|be)?(_planar)?|pcm_[su]8)$/;
 
 interface Probe {
@@ -289,6 +302,17 @@ export class Store {
     const { signal } = entry.abort;
     info.state = 'probing';
     info.progress = null;
+
+    const fh = await open(media, 'r');
+    try {
+      const head = Buffer.alloc(1024);
+      const { bytesRead } = await fh.read(head, 0, head.length, 0);
+      if (isPlaylist(head.subarray(0, bytesRead))) {
+        throw new UserError('This is a playlist, not audio: it only lists other files or addresses. Load the audio file itself, or paste the link.');
+      }
+    } finally {
+      await fh.close();
+    }
 
     const probed = await run(this.tools.ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', media], { signal, captureStdout: true });
     let probe: Probe = {};

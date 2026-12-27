@@ -55,6 +55,8 @@ link ever passes through GitHub.
 - Chrome may ask once whether the page may connect to apps on this device. Allow it.
 - Safari does not let a web page reach a local server. Use Chrome or Firefox there, or the local address.
 - The server must be on its default port, 4317.
+- `node scripts/check-hosted.mjs` opens the published page in Chrome and reports whether it reached
+  the server on this machine.
 
 For this to work the server grants cross-origin access to exactly one origin, the one in
 `package.json`'s `homepage` (`https://satvikpraveen.github.io`), which means any page on that

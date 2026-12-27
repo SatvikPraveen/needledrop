@@ -16,6 +16,7 @@
     "test:integration": "vitest run tests/integration",
     "test:e2e": "playwright test"
   },
+  "license": "Apache-2.0",
   "homepage": "https://satvikpraveen.github.io/needledrop/",
   "repository": {
     "type": "git",

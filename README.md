@@ -3,6 +3,7 @@
 Cut a sample out of a song, exact to one audio sample.
 
 [![Deploy](https://github.com/SatvikPraveen/needledrop/actions/workflows/pages.yml/badge.svg)](https://github.com/SatvikPraveen/needledrop/actions/workflows/pages.yml)
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 
 Paste a YouTube link (or any link yt-dlp can read, or drop a file), mark a range such as
 3:10.000 to 3:30.000, and export exactly that range. A personal tool.
@@ -213,3 +214,10 @@ privately.
 
 For personal use with audio you have the right to use. Downloading from a site is subject to
 that site's terms, and a sample of a commercial recording is still that recording's copyright.
+The licence below covers Needledrop's code, not the audio you put through it.
+
+## Licence
+
+Needledrop is released under the [Apache License 2.0](LICENSE); see [NOTICE](NOTICE) for the
+copyright line. It bundles no third-party software. `ffmpeg`, `ffprobe` and `yt-dlp` are separate
+programs that you install yourself, each under its own licence.

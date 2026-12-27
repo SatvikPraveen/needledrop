@@ -60,7 +60,5 @@ Update `CHANGELOG.md` for anything a user would notice.
 
 ## Licence
 
-This repository has no licence file yet, so the code is published without a
-grant of rights to reuse it. By opening a pull request you agree that your
-contribution may be included in the project and distributed with it under
-whatever licence the project adopts.
+By contributing you agree that your contribution is licensed under the
+[Apache License 2.0](LICENSE), the licence of this project.

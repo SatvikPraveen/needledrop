@@ -14,6 +14,8 @@ calls the server on the visitor's machine.
   by exact match to the hosted page's origin (package.json `homepage`) and to nothing else. Never a wildcard.
 - No analytics, no telemetry, no remote assets. The page talks only to the Needledrop server; only yt-dlp contacts the site of a link.
 - Programs are started without a shell, and a link is passed to yt-dlp after `--`.
+- Apache-2.0 (LICENSE, NOTICE). Nothing third-party is bundled; if that ever changes, its licence text and a
+  notice come with it in the same pull request.
 - No runtime dependencies in `package.json`. ffmpeg, ffprobe and yt-dlp are found on the machine.
 - Vite + TypeScript + vanilla DOM. No UI framework. Server code must run under Node's type stripping (erasable syntax only).
 - Tests must pass before any commit: `npm test` and `npm run test:e2e`.

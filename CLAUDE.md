@@ -1,6 +1,6 @@
 # Needledrop — project rules
 
-Cuts a sample out of a song, exact to one audio sample. The work runs on the user's own machine;
+Cuts a sample out of a song, exact to one audio sample, and mixes such samples on a timeline. The work runs on the user's own machine;
 the interface is also published on GitHub Pages (https://satvikpraveen.github.io/needledrop/), where it
 calls the server on the visitor's machine.
 
@@ -9,6 +9,11 @@ calls the server on the visitor's machine.
 - Only the interface is deployed. Audio never passes through GitHub: fetching, decoding and cutting stay in the local server.
 - A position is a frame index (an integer). Times exist only where the user types or reads them.
   Never cut by seeking in a compressed file; cut by reading frames from the decoded file.
+- A mix is summed in `server/mix.ts`, frame by frame, not by an ffmpeg filter graph: each sample is the
+  double-precision sum of source sample x clip gain x fade x mix gain, rounded once to float. A mix of one clip
+  at 0 dB without fades must stay bit-identical to the cut. ffmpeg only resamples clips at another rate, and
+  what it produced is reported. The page never mixes: it plays what the server rendered.
+- Level is measured, never assumed: peak and samples above full scale come from the rendered mix.
 - Every export is decoded again and compared with what was encoded. Report what was measured, not what is expected.
 - The server listens on 127.0.0.1 only and keeps the Host and Origin checks in `server/http.ts`. CORS is granted
   by exact match to the hosted page's origin (package.json `homepage`) and to nothing else. Never a wildcard.

@@ -1,9 +1,9 @@
 {
   "name": "needledrop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
-  "description": "Cut a sample out of a song, exact to one audio sample. The work runs on your own machine.",
+  "description": "Cut a sample out of a song, exact to one audio sample, and mix samples on a timeline. The work runs on your own machine.",
   "scripts": {
     "start": "npm run build && node server/main.ts --open",
     "serve": "node server/main.ts",

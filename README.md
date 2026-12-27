@@ -1,12 +1,13 @@
 # Needledrop
 
-Cut a sample out of a song, exact to one audio sample.
+Cut a sample out of a song, exact to one audio sample, and mix samples on a timeline.
 
 [![Deploy](https://github.com/SatvikPraveen/needledrop/actions/workflows/pages.yml/badge.svg)](https://github.com/SatvikPraveen/needledrop/actions/workflows/pages.yml)
 [![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 
 Paste a YouTube link (or any link yt-dlp can read, or drop a file), mark a range such as
-3:10.000 to 3:30.000, and export exactly that range. A personal tool.
+3:10.000 to 3:30.000, and export exactly that range. Or add several ranges, from one source or
+many, to a mix: place them to the frame, overlap and crossfade them, and export the result. A personal tool.
 
 Interface: **https://satvikpraveen.github.io/needledrop/** (it needs the Needledrop server
 running on your own machine; see [The hosted page](#the-hosted-page)).
@@ -89,6 +90,45 @@ set it to the origin of your own deployment.
 | Shift-click the wave | move the nearer edge there |
 | Pinch or Ctrl-scroll | zoom at the pointer; scroll sideways to pan |
 
+## Mix
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mix-dark.png" />
+    <img src="docs/screenshots/mix-light.png" alt="The Mix panel: three clips on a timeline, each overlapping the one before it by a two-second crossfade, the list of clips with their start times, gains and fades, and an exported MP3 with its checked length and measured level" width="720" />
+  </picture>
+</p>
+
+1. **Add clips.** With a range selected, press "Add selection to mix". The clip goes to the end of
+   the mix. Do it again with another range, or open another source and add from that.
+2. **Place them.** Drag a block along the timeline (it takes the exact frame of a neighbouring
+   edge, the playhead or the start when dropped within a few pixels; hold Alt to stop that), or type
+   "Starts at" in the list; ↑ and ↓ in that box move it by 1 ms (Shift: 10 ms, Alt: 100 ms).
+   "After previous" starts a clip on the frame where the one before it ends.
+3. **Blend them.** Each clip has a gain in dB, a fade in and a fade out. "Crossfade with previous"
+   overlaps a clip with the one before it by the crossfade length and sets the two fades to match.
+4. **Listen.** "Play mix" plays the mix as the server renders it, which is what an export will hold.
+5. **Export.** Same formats as a single sample, and the same check of the written file.
+
+What the mix is, exactly: each output sample is the sum, computed in double precision, of
+*source sample × clip gain × fade × mix gain* over the clips that cover that frame, rounded once
+to a 32-bit float. So a mix of one clip at 0 dB without fades is the cut itself, bit for bit, and
+two clips that do not overlap are those frames one after the other. Fades are raised-cosine; two
+equal fades crossing keep the level steady.
+
+- **Level.** Clips that overlap add up, and the sum can pass full scale. The render measures its
+  highest sample and counts the samples above full scale. "Avoid clipping" (on by default) lowers
+  the whole mix, only when needed and only as far as −0.1 dBFS, and the result says by how much.
+  With it off, a 32-bit float WAV keeps such samples; any other format clips them, with a warning.
+- **Sample rates.** The mix has the sample rate of one of its sources (your choice when they
+  differ). Clips at that rate are used as they are. A clip at another rate is resampled by ffmpeg
+  and takes the nearest whole number of frames to its duration; the result card lists each one.
+- **Channels.** Mono and stereo sources mix; a mono clip in a stereo mix goes to both sides.
+  Sources with more than two channels are not taken.
+- A mix holds up to 64 clips and one hour. It is saved by the server as you change it, so it is
+  there when the page is opened again. Deleting a source removes its clips from the mix.
+- No tempo or pitch change: a clip plays at its own speed.
+
 ## How accurate it is, and why
 
 **The cut is exact to one sample.** A source is decoded once, by ffmpeg, to raw 32-bit float
@@ -159,15 +199,17 @@ protected by DRM cannot be loaded. Live streams are not loaded.
 - Only `yt-dlp` contacts the outside, and only the site of the link you gave it.
 - Programs are started without a shell; a link is passed after `--`, so it is never read as an option.
 - Decoded audio is kept in `~/Library/Caches/needledrop` (`NEEDLEDROP_DATA` changes that) until
-  you delete it in the page. Nothing else is written outside the project folder.
+  you delete it in the page. The saved mix (`mix.json`) and the 20 newest exported mixes are kept there too. Nothing else is written outside the project folder.
 
 ## Layout
 
 ```
-shared/     time and sample arithmetic, API types (used by server and page)
+shared/     time, sample and mix arithmetic, API types (used by server and page)
 server/     the local server: store.ts (fetch, probe, decode), pcm.ts (frames, peaks, WAV view),
-            export.ts (cut, encode, verify), http.ts (routes and guards), main.ts (entry)
-src/        the page: ui/app.ts, ui/waveform.ts, player.ts, api.ts
+            export.ts (cut, encode, verify), mix.ts (sum clips, resample, keep the mix),
+            http.ts (routes and guards), main.ts (entry)
+src/        the page: ui/app.ts, ui/waveform.ts, ui/mix.ts, ui/timeline.ts, player.ts,
+            mixplayer.ts, api.ts
 tests/      unit/ (pure functions), integration/ (real ffmpeg and yt-dlp), e2e/ (Chrome)
 ```
 
@@ -187,6 +229,10 @@ times, a single frame, the first and the last frame; every format and quality; 1
 sources bit for bit; fades; the timeline of lossy sources; a late-starting soundtrack; the WAV
 view at odd byte ranges; the waveform index against the samples; loading through yt-dlp from a
 local test server; and the Host, Origin and input checks.
+
+For the mix they check the sum itself: one clip against the cut bit for bit, clips landing on their
+frame, overlaps against the same arithmetic done in the test, mono into stereo, a 48 kHz impulse
+keeping its place to the frame in a 44.1 kHz mix, the level measurements, and every refusal.
 
 The browser tests also build the GitHub Pages copy, serve it from a second origin under
 `/needledrop/`, and run the whole flow across origins, including the state where the server is

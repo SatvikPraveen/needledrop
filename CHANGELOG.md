@@ -1,5 +1,23 @@
 # Changes
 
+## 0.2.0 — 2026-12-27
+
+Mixing.
+
+- "Add selection to mix" puts the selected frames on a mix timeline; clips can come from any loaded source.
+- Clips are placed by frame: dragged on the timeline (taking the exact frame of a nearby edge, the playhead or
+  the start), typed as a time, nudged on the millisecond grid, or started where the clip before them ends.
+- Per clip: gain in dB, raised-cosine fade in and fade out. "Crossfade with previous" overlaps two clips and sets
+  the matching fades.
+- The mix is computed by the server, sample by sample (double-precision sum, rounded once to float), so a mix of
+  one unchanged clip is the cut itself, bit for bit. ffmpeg is used only to resample a clip whose source has
+  another sample rate than the mix, and that is reported per clip.
+- The render measures its highest sample and the samples above full scale. "Avoid clipping" lowers the whole mix
+  to −0.1 dBFS only when needed and reports the gain; without it, a clipped export carries a warning.
+- "Play mix" plays the rendered samples. Export uses the same formats and the same decode-again check as a cut.
+- The mix is saved by the server (one mix, up to 64 clips and one hour); deleting a source removes its clips.
+- Not included: tempo or pitch change, sources with more than two channels.
+
 ## 0.1.0 — 2026-12-26
 
 First version.

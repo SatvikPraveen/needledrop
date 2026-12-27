@@ -1,0 +1,406 @@
+/**
+ * Mixing: summing clips of loaded sources on one timeline, then encoding and
+ * checking the result like any other export.
+ *
+ * The mix is computed here, not by an ffmpeg filter graph, so that what is
+ * summed is known frame by frame: each output sample is the sum, in double
+ * precision, of (source sample x clip gain x fade gain x mix gain) over the
+ * clips that cover that frame, rounded once to a 32-bit float. A mix of one
+ * clip at 0 dB without fades is therefore the cut itself, bit for bit.
+ *
+ * ffmpeg is used for one thing only: resampling a clip whose source has
+ * another sample rate than the mix. Its output is measured and reported.
+ */
+import { randomBytes } from 'node:crypto';
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
+import path from 'node:path';
+import { FORMATS, type FormatId } from '../shared/protocol.ts';
+import {
+  clipFrames,
+  dbToGain,
+  EMPTY_MIX,
+  fadeAt,
+  fitFades,
+  GAIN_MAX_DB,
+  GAIN_MIN_DB,
+  MAX_FADE_MS,
+  MAX_MIX_CLIPS,
+  MAX_MIX_SECONDS,
+  mixLength,
+  PROTECT_PEAK,
+  type MixClip,
+  type MixClipReport,
+  type MixDoc,
+  type MixExportRequest,
+  type MixExportResult,
+  type MixRender,
+} from '../shared/mix.ts';
+import { msToFrames } from '../shared/time.ts';
+import { encodeChecked, safeFileName } from './export.ts';
+import { readFrames } from './pcm.ts';
+import { lastLine, run } from './run.ts';
+import { UserError, type Store } from './store.ts';
+import type { Tools } from './tools.ts';
+
+/** Rendered mixes kept on disk; older ones are removed when a new one is written. */
+export const KEPT_MIX_EXPORTS = 20;
+
+const CHUNK = 1 << 15;
+
+function num(v: unknown, lo: number, hi: number): number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : NaN;
+}
+
+function int(v: unknown): number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : NaN;
+}
+
+/**
+ * Check a mix document against the loaded sources and return a clean copy.
+ * Nothing is repaired silently: a document that does not hold is refused with the reason.
+ */
+export function validateMix(body: unknown, store: Store): MixDoc {
+  const b = (body ?? {}) as Record<string, unknown>;
+  if (!Array.isArray(b['clips'])) throw new UserError('A mix needs a list of clips.');
+  if (b['clips'].length > MAX_MIX_CLIPS) throw new UserError(`A mix holds at most ${MAX_MIX_CLIPS} clips.`);
+  const masterGainDb = b['masterGainDb'] === undefined ? 0 : num(b['masterGainDb'], GAIN_MIN_DB, GAIN_MAX_DB);
+  if (Number.isNaN(masterGainDb)) throw new UserError(`The mix gain must be between ${GAIN_MIN_DB} and +${GAIN_MAX_DB} dB.`);
+  const avoidClipping = b['avoidClipping'] === undefined ? true : b['avoidClipping'];
+  if (typeof avoidClipping !== 'boolean') throw new UserError('"avoidClipping" must be true or false.');
+
+  const clips: MixClip[] = [];
+  const rates = new Set<number>();
+  const ids = new Set<string>();
+  for (const raw of b['clips'] as unknown[]) {
+    const c = (raw ?? {}) as Record<string, unknown>;
+    const id = c['id'];
+    if (typeof id !== 'string' || !/^[a-z0-9]{1,24}$/.test(id) || ids.has(id)) throw new UserError('Each clip needs its own short id.');
+    ids.add(id);
+    const sourceId = c['sourceId'];
+    const info = typeof sourceId === 'string' ? store.get(sourceId) : null;
+    if (!info || info.state !== 'ready' || !info.media) throw new UserError('A clip refers to a source that is not loaded.', 409);
+    if (info.media.channels > 2) throw new UserError(`“${info.title}” has ${info.media.channels} channels; a mix takes mono and stereo sources.`);
+    const start = int(c['start']);
+    const end = int(c['end']);
+    if (!(start >= 0) || !(end > start) || !(end <= info.frames)) throw new UserError(`A clip of “${info.title}” must satisfy 0 <= start < end <= ${info.frames} (in frames).`);
+    const at = int(c['at']);
+    if (Number.isNaN(at)) throw new UserError('A clip must begin at a whole frame of the mix, 0 or later.');
+    const gainDb = c['gainDb'] === undefined ? 0 : num(c['gainDb'], GAIN_MIN_DB, GAIN_MAX_DB);
+    if (Number.isNaN(gainDb)) throw new UserError(`A clip gain must be between ${GAIN_MIN_DB} and +${GAIN_MAX_DB} dB.`);
+    const fadeInMs = c['fadeInMs'] === undefined ? 0 : num(c['fadeInMs'], 0, MAX_FADE_MS);
+    const fadeOutMs = c['fadeOutMs'] === undefined ? 0 : num(c['fadeOutMs'], 0, MAX_FADE_MS);
+    if (Number.isNaN(fadeInMs) || Number.isNaN(fadeOutMs)) throw new UserError(`A fade must be between 0 and ${MAX_FADE_MS} ms.`);
+    rates.add(info.media.sampleRate);
+    clips.push({ id, sourceId: info.id, start, end, at, gainDb, fadeInMs, fadeOutMs });
+  }
+  if (clips.length === 0) return { sampleRate: 0, clips, masterGainDb, avoidClipping };
+
+  const sampleRate = b['sampleRate'];
+  if (typeof sampleRate !== 'number' || !rates.has(sampleRate)) {
+    throw new UserError(`The sample rate of a mix must be that of one of its sources (${[...rates].sort((x, y) => x - y).join(', ')} Hz).`);
+  }
+  const length = mixLength(clips.map((c) => ({ at: c.at, frames: clipFrames(c.end - c.start, store.get(c.sourceId)!.media!.sampleRate, sampleRate) })));
+  if (length > MAX_MIX_SECONDS * sampleRate) throw new UserError(`A mix can be at most ${MAX_MIX_SECONDS / 60} minutes long.`);
+  return { sampleRate, clips, masterGainDb, avoidClipping };
+}
+
+/** Length of a valid mix in frames. */
+export function mixFrames(doc: MixDoc, store: Store): number {
+  return mixLength(doc.clips.map((c) => ({ at: c.at, frames: clipFrames(c.end - c.start, store.get(c.sourceId)!.media!.sampleRate, doc.sampleRate) })));
+}
+
+interface Placed {
+  report: MixClipReport;
+  fh: FileHandle;
+  /** Opened for this render (a resampled clip): closed afterwards. */
+  own: boolean;
+  channels: number;
+  /** Frame of `fh` where the clip begins. */
+  first: number;
+  /** Frames `fh` must hold from `first`; fewer is an error for a source, silence for a resampled clip. */
+  mustHold: number;
+  gain: number;
+}
+
+/** Frames [start, end) of a source, resampled by ffmpeg to `rate`, as a float file at `dest`. Returns the frames produced. */
+async function resampleClip(tools: Tools, pcm: FileHandle, channels: number, sourceRate: number, start: number, end: number, rate: number, dest: string, signal: AbortSignal): Promise<number> {
+  const cut = `${dest}.cut`;
+  try {
+    const out = await open(cut, 'w');
+    try {
+      for (let at = start; at < end; at += CHUNK) {
+        const n = Math.min(CHUNK, end - at);
+        const data = await readFrames(pcm, channels, at, n);
+        if (data.length !== n * channels) throw new Error('The decoded file is shorter than its recorded length.');
+        await out.write(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+      }
+    } finally {
+      await out.close();
+    }
+    const r = await run(
+      tools.ffmpeg,
+      ['-nostdin', '-hide_banner', '-v', 'error', '-f', 'f32le', '-ar', String(sourceRate), '-ac', String(channels), '-i', cut, '-af', `aresample=${rate}`, '-c:a', 'pcm_f32le', '-f', 'f32le', '-y', dest],
+      { signal },
+    );
+    if (r.code !== 0) throw new Error(`ffmpeg could not resample a clip: ${lastLine(r.stderr)}`);
+    return Math.floor((await stat(dest)).size / (channels * 4));
+  } finally {
+    await rm(cut, { force: true });
+  }
+}
+
+/**
+ * Render a valid mix to `dest` as interleaved floats. `tmp` is a path prefix
+ * for the files of resampled clips, which are removed before this returns.
+ */
+export async function renderMix(tools: Tools, store: Store, doc: MixDoc, dest: string, tmp: string, signal: AbortSignal): Promise<MixRender> {
+  if (doc.clips.length === 0) throw new UserError('The mix is empty: add a selection to it first.');
+  const rate = doc.sampleRate;
+  const placed: Placed[] = [];
+  const temps: string[] = [];
+  try {
+    let channels = 1;
+    for (const [i, clip] of doc.clips.entries()) {
+      const src = await store.ready(clip.sourceId);
+      const sourceFrames = clip.end - clip.start;
+      const frames = clipFrames(sourceFrames, src.media.sampleRate, rate);
+      const fades = fitFades(frames, msToFrames(clip.fadeInMs, rate), msToFrames(clip.fadeOutMs, rate));
+      const report: MixClipReport = {
+        id: clip.id,
+        sourceId: clip.sourceId,
+        title: src.info.title,
+        start: clip.start,
+        end: clip.end,
+        sourceSampleRate: src.media.sampleRate,
+        sourceChannels: src.media.channels,
+        at: clip.at,
+        frames,
+        resampledFrames: null,
+        gainDb: clip.gainDb,
+        fadeInFrames: fades.fadeIn,
+        fadeOutFrames: fades.fadeOut,
+      };
+      channels = Math.max(channels, src.media.channels);
+      if (src.media.sampleRate === rate) {
+        placed.push({ report, fh: src.pcm, own: false, channels: src.media.channels, first: clip.start, mustHold: frames, gain: dbToGain(clip.gainDb) });
+      } else {
+        const file = `${tmp}.clip${i}.f32`;
+        temps.push(file);
+        report.resampledFrames = await resampleClip(tools, src.pcm, src.media.channels, src.media.sampleRate, clip.start, clip.end, rate, file, signal);
+        placed.push({ report, fh: await open(file, 'r'), own: true, channels: src.media.channels, first: 0, mustHold: 0, gain: dbToGain(clip.gainDb) });
+      }
+    }
+    const total = mixLength(placed.map((p) => p.report));
+
+    /** One pass over the mix with `mixGain` applied; writes `dest` and measures it. */
+    const pass = async (mixGain: number): Promise<{ peak: number; over: number }> => {
+      let peak = 0;
+      let over = 0;
+      const out = await open(dest, 'w');
+      try {
+        for (let at0 = 0; at0 < total; at0 += CHUNK) {
+          signal.throwIfAborted();
+          const n = Math.min(CHUNK, total - at0);
+          const acc = new Float64Array(n * channels);
+          for (const p of placed) {
+            const r = p.report;
+            const lo = Math.max(at0, r.at);
+            const hi = Math.min(at0 + n, r.at + r.frames);
+            if (lo >= hi) continue;
+            const data = await readFrames(p.fh, p.channels, p.first + (lo - r.at), hi - lo);
+            const got = Math.floor(data.length / p.channels);
+            if (got < hi - lo && lo - r.at + got < p.mustHold) throw new Error('The decoded file is shorter than its recorded length.');
+            const g0 = p.gain * mixGain;
+            for (let i = 0; i < got; i++) {
+              const g = g0 * fadeAt(lo - r.at + i, r.frames, r.fadeInFrames, r.fadeOutFrames);
+              const o = (lo - at0 + i) * channels;
+              if (p.channels === channels) {
+                for (let c = 0; c < channels; c++) acc[o + c]! += data[i * channels + c]! * g;
+              } else {
+                // A mono clip in a stereo mix sounds from both sides.
+                const v = data[i]! * g;
+                acc[o]! += v;
+                acc[o + 1]! += v;
+              }
+            }
+          }
+          const f32 = new Float32Array(acc);
+          for (let k = 0; k < f32.length; k++) {
+            const a = Math.abs(f32[k]!);
+            if (a > peak) peak = a;
+            if (a > 1) over++;
+          }
+          await out.write(Buffer.from(f32.buffer));
+        }
+      } finally {
+        await out.close();
+      }
+      return { peak, over };
+    };
+
+    const master = dbToGain(doc.masterGainDb);
+    let measured = await pass(master);
+    let protectionGainDb = 0;
+    if (doc.avoidClipping && measured.peak > 1) {
+      const scale = PROTECT_PEAK / measured.peak;
+      protectionGainDb = 20 * Math.log10(scale);
+      measured = await pass(master * scale);
+    }
+    return {
+      sampleRate: rate,
+      channels,
+      frames: total,
+      peak: measured.peak,
+      masterGainDb: doc.masterGainDb,
+      protectionGainDb,
+      overSamples: measured.over,
+      clips: placed.map((p) => p.report),
+    };
+  } catch (err) {
+    await rm(dest, { force: true });
+    throw err;
+  } finally {
+    for (const p of placed) if (p.own) await p.fh.close().catch(() => {});
+    for (const f of temps) await rm(f, { force: true });
+  }
+}
+
+/**
+ * The saved mix and the rendered files. `mix.json` holds the one mix being
+ * worked on; `mixes/` holds rendered files, each with a `.json` beside it.
+ */
+export class Mixes {
+  private readonly store: Store;
+  private readonly tools: Tools;
+  private readonly file: string;
+  readonly dir: string;
+  private doc: MixDoc = EMPTY_MIX;
+
+  constructor(dataDir: string, store: Store, tools: Tools) {
+    this.store = store;
+    this.tools = tools;
+    this.file = path.join(dataDir, 'mix.json');
+    this.dir = path.join(dataDir, 'mixes');
+  }
+
+  /** Read the saved mix, without the clips whose source is no longer there, and clear unfinished renders. */
+  async load(): Promise<void> {
+    await mkdir(this.dir, { recursive: true });
+    for (const name of await readdir(this.dir)) {
+      if (name.startsWith('tmp-')) await rm(path.join(this.dir, name), { force: true });
+    }
+    let saved: unknown;
+    try {
+      saved = JSON.parse(await readFile(this.file, 'utf8'));
+    } catch {
+      return;
+    }
+    try {
+      this.doc = validateMix(saved, this.store);
+    } catch {
+      const s = (saved ?? {}) as { clips?: unknown };
+      const clips = (Array.isArray(s.clips) ? s.clips : []).filter((c) => this.store.get((c as MixClip | null)?.sourceId ?? '')?.state === 'ready');
+      try {
+        this.doc = this.settle({ ...(saved as object), clips } as MixDoc);
+      } catch {
+        this.doc = EMPTY_MIX;
+      }
+    }
+  }
+
+  get(): MixDoc {
+    return this.doc;
+  }
+
+  /** A mix whose sample rate is still one of its sources': when the source that gave the rate is gone, the first clip's is taken. */
+  private settle(doc: MixDoc): MixDoc {
+    const rates = doc.clips.map((c) => this.store.get(c.sourceId)?.media?.sampleRate ?? 0);
+    const sampleRate = rates.includes(doc.sampleRate) ? doc.sampleRate : (rates[0] ?? 0);
+    return validateMix({ ...doc, sampleRate }, this.store);
+  }
+
+  async save(body: unknown): Promise<MixDoc> {
+    const doc = validateMix(body, this.store);
+    await this.write(doc);
+    return doc;
+  }
+
+  private async write(doc: MixDoc): Promise<void> {
+    const tmp = `${this.file}.${randomBytes(4).toString('hex')}`;
+    await writeFile(tmp, JSON.stringify(doc));
+    await rename(tmp, this.file);
+    this.doc = doc;
+  }
+
+  /** A source was deleted: its clips leave the mix. Returns how many did. */
+  async dropSource(sourceId: string): Promise<number> {
+    const clips = this.doc.clips.filter((c) => c.sourceId !== sourceId);
+    const removed = this.doc.clips.length - clips.length;
+    if (removed > 0) await this.write(this.settle({ ...this.doc, clips }));
+    return removed;
+  }
+
+  /** Render a mix for listening. The caller removes `file`. */
+  async preview(body: unknown, signal: AbortSignal): Promise<{ file: string; render: MixRender }> {
+    const doc = validateMix(body, this.store);
+    const tmp = path.join(this.dir, `tmp-${randomBytes(6).toString('hex')}`);
+    const file = `${tmp}.f32`;
+    return { file, render: await renderMix(this.tools, this.store, doc, file, tmp, signal) };
+  }
+
+  async export(body: unknown, signal: AbortSignal): Promise<MixExportResult> {
+    const b = (body ?? {}) as Partial<Record<keyof MixExportRequest, unknown>>;
+    const doc = validateMix(b.mix, this.store);
+    const format = b.format as FormatId;
+    const spec = typeof format === 'string' && Object.hasOwn(FORMATS, format) ? FORMATS[format] : null;
+    if (!spec) throw new UserError('Unknown format.');
+    const quality = typeof b.quality === 'string' ? b.quality : spec.defaultQuality;
+    if (!spec.qualities.some((q) => q.id === quality)) throw new UserError('Unknown quality for this format.');
+    const name = safeFileName(typeof b.name === 'string' ? b.name : 'mix');
+
+    const id = randomBytes(6).toString('hex');
+    const tmp = path.join(this.dir, `tmp-${id}`);
+    const reference = `${tmp}.f32`;
+    const file = path.join(this.dir, `${id}.${spec.ext}`);
+    try {
+      const render = await renderMix(this.tools, this.store, doc, reference, tmp, signal);
+      const checked = await encodeChecked(this.tools, { file: reference, frames: render.frames, sampleRate: render.sampleRate, channels: render.channels }, { file, format, quality, title: name }, signal);
+      const result: MixExportResult = { ...render, id, filename: `${name}.${spec.ext}`, bytes: checked.bytes, sha256: checked.sha256, format, quality, verification: checked.verification };
+      try {
+        await writeFile(path.join(this.dir, `${id}.json`), JSON.stringify(result));
+      } catch (err) {
+        await rm(file, { force: true });
+        throw err;
+      }
+      await this.prune();
+      return result;
+    } finally {
+      await rm(reference, { force: true });
+    }
+  }
+
+  /** A rendered mix and the path of its file. */
+  async exported(id: string): Promise<{ result: MixExportResult; file: string }> {
+    try {
+      const result = JSON.parse(await readFile(path.join(this.dir, `${id}.json`), 'utf8')) as MixExportResult;
+      return { result, file: path.join(this.dir, `${id}.${FORMATS[result.format].ext}`) };
+    } catch {
+      throw new UserError('No such export.', 404);
+    }
+  }
+
+  /** Keep the newest rendered mixes; remove the rest. */
+  private async prune(): Promise<void> {
+    const found: { id: string; time: number }[] = [];
+    for (const name of await readdir(this.dir)) {
+      const m = /^([a-f0-9]{12})\.json$/.exec(name);
+      if (m) found.push({ id: m[1]!, time: (await stat(path.join(this.dir, name))).mtimeMs });
+    }
+    found.sort((a, b) => b.time - a.time);
+    for (const old of found.slice(KEPT_MIX_EXPORTS)) {
+      for (const name of await readdir(this.dir)) {
+        if (name.startsWith(`${old.id}.`)) await rm(path.join(this.dir, name), { force: true });
+      }
+    }
+  }
+}

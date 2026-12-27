@@ -1,0 +1,180 @@
+/** Types and constants shared by the server and the page. */
+
+export type SourceState = 'fetching' | 'probing' | 'decoding' | 'indexing' | 'ready' | 'error';
+
+export interface MediaFacts {
+  /** ffmpeg's short codec name of the audio stream that was decoded, e.g. `opus`, `aac`, `flac`. */
+  codec: string;
+  container: string;
+  sampleRate: number;
+  channels: number;
+  channelLayout: string | null;
+  /** Bits per sample of an integer PCM or lossless source; null for lossy codecs. */
+  bitsPerSample: number | null;
+  /** True when the codec stores samples without loss (FLAC, ALAC, PCM, ...). */
+  lossless: boolean;
+  bitRate: number | null;
+  /** Start time of the audio stream in its container, microseconds. */
+  startTimeUs: number;
+}
+
+export interface SourceInfo {
+  id: string;
+  createdAt: number;
+  origin: { kind: 'url'; url: string } | { kind: 'file'; name: string };
+  state: SourceState;
+  /** 0..1 within the current state, or null when unknown. */
+  progress: number | null;
+  error: string | null;
+  title: string;
+  uploader: string | null;
+  /** The page the audio came from, as the extractor reports it. */
+  webpageUrl: string | null;
+  media: MediaFacts | null;
+  /** Decoded length in frames (one frame = one sample per channel). */
+  frames: number;
+  /** Bytes this source holds on disk. */
+  diskBytes: number;
+}
+
+export const FORMAT_IDS = ['wav', 'flac', 'mp3', 'm4a', 'opus'] as const;
+export type FormatId = (typeof FORMAT_IDS)[number];
+
+export interface FormatSpec {
+  label: string;
+  ext: string;
+  lossless: boolean;
+  qualities: readonly { id: string; label: string }[];
+  defaultQuality: string;
+  note: string;
+}
+
+export const FORMATS: Record<FormatId, FormatSpec> = {
+  wav: {
+    label: 'WAV',
+    ext: 'wav',
+    lossless: true,
+    qualities: [
+      { id: '16', label: '16-bit' },
+      { id: '24', label: '24-bit' },
+      { id: 'f32', label: '32-bit float (the decoded samples, unchanged)' },
+    ],
+    defaultQuality: '24',
+    note: 'Uncompressed. Opens everywhere.',
+  },
+  flac: {
+    label: 'FLAC',
+    ext: 'flac',
+    lossless: true,
+    qualities: [
+      { id: '16', label: '16-bit' },
+      { id: '24', label: '24-bit' },
+    ],
+    defaultQuality: '24',
+    note: 'Lossless and about half the size of WAV.',
+  },
+  mp3: {
+    label: 'MP3',
+    ext: 'mp3',
+    lossless: false,
+    qualities: [
+      { id: '320', label: '320 kbit/s' },
+      { id: 'v0', label: 'VBR V0 (about 245 kbit/s)' },
+      { id: '192', label: '192 kbit/s' },
+    ],
+    defaultQuality: '320',
+    note: 'Lossy. Plays on anything.',
+  },
+  m4a: {
+    label: 'M4A (AAC)',
+    ext: 'm4a',
+    lossless: false,
+    qualities: [
+      { id: '256', label: '256 kbit/s' },
+      { id: '192', label: '192 kbit/s' },
+      { id: '128', label: '128 kbit/s' },
+    ],
+    defaultQuality: '256',
+    note: 'Lossy. The format iPhone ringtones use.',
+  },
+  opus: {
+    label: 'Opus',
+    ext: 'opus',
+    lossless: false,
+    qualities: [
+      { id: '160', label: '160 kbit/s' },
+      { id: '128', label: '128 kbit/s' },
+      { id: '96', label: '96 kbit/s' },
+    ],
+    defaultQuality: '160',
+    note: 'Lossy. Always 48 kHz: other sample rates are resampled.',
+  },
+};
+
+export interface ExportRequest {
+  /** First frame of the sample. */
+  start: number;
+  /** One past the last frame of the sample. */
+  end: number;
+  format: FormatId;
+  quality: string;
+  fadeInMs: number;
+  fadeOutMs: number;
+  /** File name without extension; the server removes characters a file name cannot hold. */
+  name: string;
+}
+
+export interface ExportVerification {
+  /** Frames the encoder was given. */
+  inputFrames: number;
+  /** Sample rate of the written file. */
+  sampleRate: number;
+  channels: number;
+  /** Frames expected in the file (inputFrames, or its length at the file's sample rate). */
+  expectedFrames: number;
+  /** Frames found by decoding the written file. */
+  decodedFrames: number;
+  /** Sample-by-sample comparison with what was encoded; null when the file's rate or channels differ. */
+  compared: null | {
+    identical: boolean;
+    /** Largest absolute difference, full scale = 1. */
+    maxAbsDiff: number;
+    /** Signal-to-noise ratio in dB; null when identical or the signal is silent. */
+    snrDb: number | null;
+  };
+}
+
+export interface ExportResult {
+  id: string;
+  filename: string;
+  bytes: number;
+  sha256: string;
+  format: FormatId;
+  quality: string;
+  start: number;
+  end: number;
+  sourceSampleRate: number;
+  sourceChannels: number;
+  fadeInFrames: number;
+  fadeOutFrames: number;
+  verification: ExportVerification;
+}
+
+export interface Health {
+  ok: true;
+  version: string;
+  ffmpeg: string;
+  ytdlp: string | null;
+  maxSourceSeconds: number;
+  dataDir: string;
+}
+
+/** Browsers yt-dlp can read a login from. */
+export const COOKIE_BROWSERS = ['chrome', 'safari', 'firefox', 'edge', 'brave', 'chromium'] as const;
+export type CookieBrowser = (typeof COOKIE_BROWSERS)[number];
+
+/** Frames per entry of the stored waveform index. */
+export const PEAK_BLOCK = 256;
+
+/** Longest selection the page fetches as raw samples for exact playback. */
+export const MAX_PREVIEW_SECONDS = 600;

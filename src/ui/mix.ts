@@ -1,0 +1,541 @@
+/** The mix panel: clips on a timeline, placed by frame, played and exported as the server renders them. */
+import { api, ApiError, HOSTED } from '../api.ts';
+import { MixPlayer } from '../mixplayer.ts';
+import { clipFrames, dbToGain, EMPTY_MIX, fitFades, GAIN_MAX_DB, GAIN_MIN_DB, MAX_FADE_MS, MAX_MIX_CLIPS, rescaleFrame, type MixClip, type MixDoc, type MixExportResult } from '../../shared/mix.ts';
+import { FORMATS, FORMAT_IDS, MAX_PREVIEW_SECONDS, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
+import { formatTime, msToFrames, parseTime, usToFrame } from '../../shared/time.ts';
+import { append, bytes, channelsLabel, clear, count, h, saveBlob } from './dom.ts';
+import { MixTimeline, type TimelineClip } from './timeline.ts';
+import { db, levelNote, mixVerdict } from './verdict.ts';
+
+export interface MixPanel {
+  panel: HTMLElement;
+  /** Put frames [start, end) of a source at the end of the mix. Returns a sentence saying where it went, or throws. */
+  add: (source: SourceInfo, start: number, end: number) => Promise<string>;
+  /** Read the loaded sources and the saved mix again. */
+  reload: () => Promise<void>;
+  stop: () => void;
+}
+
+export interface MixOptions {
+  /** The mix starts playing: anything else that plays should stop. */
+  onPlay: () => void;
+  /** Open a clip's source with the clip's range selected. */
+  onShow: (source: SourceInfo, start: number, end: number) => void;
+}
+
+export function mountMix(o: MixOptions): MixPanel {
+  let doc: MixDoc = { ...EMPTY_MIX, clips: [] };
+  let sources = new Map<string, SourceInfo>();
+  let picked: string | null = null;
+  let playhead = 0;
+  let nameEdited = false;
+  let saving: Promise<void> = Promise.resolve();
+  const player = new MixPlayer();
+
+  const empty = h('p', { class: 'hint' }, 'Nothing in the mix yet. Select a range in a source above and press “Add selection to mix”; do it again, from the same source or another, and the clips can be placed, overlapped and crossfaded here.');
+  const facts = h('p', { class: 'facts' });
+  const canvas = h('canvas', { class: 'timeline', 'aria-label': 'Mix timeline. Drag a clip sideways to move it; click elsewhere to place the playhead. The list below places clips by typed time.' });
+  const playButton = h('button', { type: 'button', class: 'primary', onclick: () => void togglePlay() }, 'Play mix');
+  const playheadOut = h('span', { class: 'readout' });
+  const list = h('ol', { class: 'clips' });
+  const rateSelect = h('select', { id: 'mix-rate' });
+  const rateNote = h('p', { class: 'hint' });
+  const masterGain = h('input', { type: 'number', id: 'mix-gain', min: GAIN_MIN_DB, max: GAIN_MAX_DB, step: 0.5, value: 0 });
+  const avoidBox = h('input', { type: 'checkbox', id: 'mix-avoid' });
+  const crossfade = h('input', { type: 'number', id: 'mix-crossfade', min: 1, max: MAX_FADE_MS, step: 1, value: 2000 });
+  const status = h('div', { class: 'status', role: 'status', 'aria-live': 'polite' });
+  const formatSelect = h('select', { id: 'mix-format' }, ...FORMAT_IDS.map((f) => h('option', { value: f }, FORMATS[f].label)));
+  const qualitySelect = h('select', { id: 'mix-quality' });
+  const formatNote = h('p', { class: 'hint' });
+  const nameInput = h('input', { type: 'text', id: 'mix-name', autocomplete: 'off', spellcheck: 'false', value: 'Mix', oninput: () => (nameEdited = true) });
+  const exportButton = h('button', { type: 'submit', class: 'primary' }, 'Export mix');
+  const exportStatus = h('div', { class: 'status', role: 'status', 'aria-live': 'polite' });
+  const results = h('div', { class: 'results' });
+
+  const body = h(
+    'div',
+    { hidden: true },
+    facts,
+    canvas,
+    h('div', { class: 'transport' }, playButton, h('button', { type: 'button', class: 'small', onclick: () => seek(0) }, 'To the start'), playheadOut),
+    list,
+    h(
+      'div',
+      { class: 'mix-settings' },
+      h('label', { for: 'mix-gain' }, 'Mix gain (dB)'),
+      masterGain,
+      h('label', { for: 'mix-crossfade' }, 'Crossfade length (ms)'),
+      crossfade,
+      h('label', { for: 'mix-rate' }, 'Sample rate'),
+      rateSelect,
+      h('label', { class: 'check', for: 'mix-avoid' }, avoidBox, 'Avoid clipping'),
+    ),
+    rateNote,
+    h('p', { class: 'hint' }, 'Avoid clipping lowers the whole mix, only as far as needed, when its highest sample would be above full scale; the amount is reported.'),
+    status,
+    h(
+      'form',
+      {
+        class: 'export',
+        onsubmit: (ev: Event) => {
+          ev.preventDefault();
+          void doExport();
+        },
+      },
+      h('h3', {}, 'Export the mix'),
+      h('div', { class: 'export-grid' }, h('label', { for: 'mix-format' }, 'Mix format'), formatSelect, h('label', { for: 'mix-quality' }, 'Mix quality'), qualitySelect, h('label', { for: 'mix-name' }, 'Mix file name'), nameInput),
+      formatNote,
+      exportButton,
+      exportStatus,
+    ),
+    results,
+  );
+  const panel = h('section', { class: 'panel mix', 'aria-labelledby': 'mix-h' }, h('h2', { id: 'mix-h' }, 'Mix'), empty, body);
+
+  const say = (el: HTMLElement, text: string, kind: 'info' | 'error' = 'info') => {
+    el.className = `status ${kind}`;
+    el.textContent = text;
+  };
+  const message = (err: unknown) => (err instanceof ApiError ? err.message : err instanceof Error ? err.message : String(err));
+
+  // ---- arithmetic on the document ----
+  const rate = () => doc.sampleRate;
+  const sourceOf = (c: MixClip) => sources.get(c.sourceId)!;
+  const framesOf = (c: MixClip) => clipFrames(c.end - c.start, sourceOf(c).media!.sampleRate, rate());
+  const endOf = (c: MixClip) => c.at + framesOf(c);
+  const total = () => doc.clips.reduce((end, c) => Math.max(end, endOf(c)), 0);
+  const time = (frame: number) => formatTime(frame, rate());
+
+  const timeline = new MixTimeline({
+    canvas,
+    peaks: (sourceId, start, end, buckets, signal) => api.peaks(sourceId, start, end, buckets, signal),
+    onPick: (id) => {
+      picked = id;
+      for (const li of list.children) li.classList.toggle('picked', (li as HTMLElement).dataset['id'] === id);
+      drawTimeline();
+    },
+    onSeek: (frame) => seek(frame),
+    onMove: (id, at, done) => {
+      const clip = doc.clips.find((c) => c.id === id);
+      if (!clip) return;
+      clip.at = at;
+      if (done) return commit();
+      player.stop();
+      const input = document.getElementById(`mix-at-${id}`) as HTMLInputElement | null;
+      if (input) input.value = time(at);
+      showFacts();
+      drawTimeline();
+    },
+  });
+
+  function drawTimeline(): void {
+    const clips: TimelineClip[] = doc.clips.map((c) => {
+      const frames = framesOf(c);
+      const fades = fitFades(frames, msToFrames(c.fadeInMs, rate()), msToFrames(c.fadeOutMs, rate()));
+      return { id: c.id, sourceId: c.sourceId, start: c.start, end: c.end, at: c.at, frames, label: sourceOf(c).title, gain: dbToGain(c.gainDb), fadeIn: fades.fadeIn, fadeOut: fades.fadeOut };
+    });
+    timeline.set(rate(), clips, picked);
+  }
+
+  function showFacts(): void {
+    const channels = doc.clips.some((c) => sourceOf(c).media!.channels === 2) ? 2 : 1;
+    const n = doc.clips.length;
+    facts.textContent = `${n} ${n === 1 ? 'clip' : 'clips'} · ${count(rate())} Hz, ${channelsLabel(channels)} · ${time(total())} (${count(total())} frames)`;
+  }
+
+  function showPlayhead(frame: number): void {
+    timeline.setPlayhead(frame);
+    playheadOut.textContent = doc.clips.length ? `Playhead ${time(frame)}` : '';
+  }
+
+  function seek(frame: number): void {
+    playhead = Math.max(0, Math.min(frame, total()));
+    showPlayhead(playhead);
+    if (player.playing) void play();
+  }
+
+  // ---- drawing the document ----
+  function showFormatNote(): void {
+    const format = formatSelect.value as FormatId;
+    const resample = format === 'opus' && rate() && rate() !== 48000 ? ` This mix is ${count(rate())} Hz, so it will be resampled.` : '';
+    formatNote.textContent = FORMATS[format].note + resample;
+  }
+  function fillQualities(): void {
+    const spec = FORMATS[formatSelect.value as FormatId];
+    clear(qualitySelect);
+    append(qualitySelect, ...spec.qualities.map((q) => h('option', { value: q.id }, q.label)));
+    qualitySelect.value = spec.defaultQuality;
+    showFormatNote();
+  }
+  formatSelect.value = 'mp3';
+  fillQualities();
+  formatSelect.addEventListener('change', fillQualities);
+
+  function render(): void {
+    const focused = document.activeElement instanceof HTMLElement && list.contains(document.activeElement) ? document.activeElement.id : '';
+    const has = doc.clips.length > 0;
+    empty.hidden = has;
+    body.hidden = !has;
+    if (!has) {
+      clear(list);
+      playhead = 0;
+      return;
+    }
+    showFacts();
+    masterGain.value = String(doc.masterGainDb);
+    avoidBox.checked = doc.avoidClipping;
+
+    const rates = [...new Set(doc.clips.map((c) => sourceOf(c).media!.sampleRate))].sort((a, b) => a - b);
+    clear(rateSelect);
+    append(rateSelect, ...rates.map((r) => h('option', { value: r }, `${count(r)} Hz`)));
+    rateSelect.value = String(rate());
+    rateSelect.disabled = rates.length < 2;
+    const resampled = doc.clips.filter((c) => sourceOf(c).media!.sampleRate !== rate()).length;
+    rateNote.textContent =
+      rates.length < 2
+        ? 'Every clip is at this sample rate: nothing is resampled.'
+        : `${resampled} of the ${doc.clips.length} clips ${resampled === 1 ? 'is' : 'are'} at another sample rate and ${resampled === 1 ? 'is' : 'are'} resampled to ${count(rate())} Hz by ffmpeg; the others are used as they are.`;
+
+    clear(list);
+    append(list, ...doc.clips.map((c, i) => row(c, i)));
+    if (focused) document.getElementById(focused)?.focus();
+    showFormatNote();
+    drawTimeline();
+    playhead = Math.min(playhead, total());
+    showPlayhead(playhead);
+  }
+
+  function row(c: MixClip, i: number): HTMLElement {
+    const src = sourceOf(c);
+    const sr = src.media!.sampleRate;
+    const n = i + 1;
+    const prev = doc.clips[i - 1];
+    const other = sr !== rate() ? ` · resampled from ${count(sr)} Hz` : '';
+    const atInput = h('input', { type: 'text', id: `mix-at-${c.id}`, class: 'time', inputmode: 'decimal', autocomplete: 'off', spellcheck: 'false', 'aria-label': `Clip ${n} starts at`, value: time(c.at) });
+    const moveTo = (at: number) => {
+      c.at = Math.max(0, at);
+      commit();
+    };
+    const commitAt = () => {
+      const us = parseTime(atInput.value);
+      if (us === null) {
+        atInput.setAttribute('aria-invalid', 'true');
+        say(status, `“${atInput.value}” is not a time. Write it like 0:12, 0:12.250, 12.25 or 250ms.`, 'error');
+        return;
+      }
+      say(status, '');
+      moveTo(usToFrame(us, rate()));
+    };
+    atInput.addEventListener('change', commitAt);
+    atInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        commitAt();
+      } else if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        // On the millisecond grid, like the edges of a selection.
+        const ms = (ev.key === 'ArrowUp' ? 1 : -1) * (ev.altKey ? 100 : ev.shiftKey ? 10 : 1);
+        moveTo(Math.round(((Math.round((c.at * 1000) / rate()) + ms) * rate()) / 1000));
+      }
+    });
+    const number = (id: string, label: string, value: number, min: number, max: number, step: number, set: (v: number) => void) => {
+      const input = h('input', { type: 'number', id: `mix-${id}-${c.id}`, 'aria-label': `Clip ${n} ${label}`, min, max, step, value });
+      input.addEventListener('change', () => {
+        const v = input.value.trim() === '' ? NaN : Number(input.value);
+        if (!(v >= min && v <= max)) {
+          input.setAttribute('aria-invalid', 'true');
+          say(status, `The ${label} must be between ${min} and ${max}.`, 'error');
+          return;
+        }
+        say(status, '');
+        set(v);
+        commit();
+      });
+      return input;
+    };
+    const field = (text: string, input: HTMLElement) => h('label', { class: 'clip-field' }, h('span', {}, text), input);
+
+    const li = h(
+      'li',
+      { class: c.id === picked ? 'clip picked' : 'clip', 'data-id': c.id },
+      h(
+        'div',
+        { class: 'clip-head' },
+        h('span', { class: 'name' }, src.title),
+        h('span', { class: 'meta' }, `${formatTime(c.start, sr)} to ${formatTime(c.end, sr)} of the source · ${time(framesOf(c))} long, ends at ${time(endOf(c))}${other}`),
+      ),
+      h(
+        'div',
+        { class: 'clip-fields' },
+        field('Starts at', atInput),
+        field('Gain (dB)', number('gain', 'gain in dB', c.gainDb, GAIN_MIN_DB, GAIN_MAX_DB, 0.5, (v) => (c.gainDb = v))),
+        field('Fade in (ms)', number('fadein', 'fade in, in ms', c.fadeInMs, 0, MAX_FADE_MS, 1, (v) => (c.fadeInMs = v))),
+        field('Fade out (ms)', number('fadeout', 'fade out, in ms', c.fadeOutMs, 0, MAX_FADE_MS, 1, (v) => (c.fadeOutMs = v))),
+      ),
+      h(
+        'div',
+        { class: 'clip-tools' },
+        h('button', { type: 'button', class: 'small', disabled: !prev, title: 'Start exactly where the clip before it ends', 'aria-label': `Place clip ${n} after the clip before it`, onclick: () => prev && moveTo(endOf(prev)) }, 'After previous'),
+        h('button', { type: 'button', class: 'small', disabled: !prev, title: 'Overlap the clip before it by the crossfade length: that clip fades out while this one fades in', 'aria-label': `Crossfade clip ${n} with the clip before it`, onclick: () => prev && crossfadeWith(prev, c) }, 'Crossfade with previous'),
+        h('button', { type: 'button', class: 'small', title: 'Open the source with this range selected', onclick: () => o.onShow(src, c.start, c.end) }, 'Show in source'),
+        h('button', { type: 'button', class: 'small', 'aria-label': `Duplicate clip ${n}`, onclick: () => duplicate(c) }, 'Duplicate'),
+        h('button', { type: 'button', class: 'small danger', 'aria-label': `Remove clip ${n}`, onclick: () => remove(c) }, 'Remove'),
+      ),
+    );
+    li.addEventListener('focusin', () => {
+      if (picked === c.id) return;
+      picked = c.id;
+      for (const el of list.children) el.classList.toggle('picked', el === li);
+      drawTimeline();
+    });
+    return li;
+  }
+
+  // ---- changing the document ----
+  /** After any change: order by start, draw, and save. A change the server refuses is undone by reading its copy back. */
+  function commit(): void {
+    player.stop();
+    doc.clips = doc.clips
+      .map((c, i) => ({ c, i }))
+      .sort((a, b) => a.c.at - b.c.at || a.i - b.i)
+      .map((x) => x.c);
+    if (doc.clips.length === 0) doc.sampleRate = 0;
+    render();
+    const snapshot = JSON.parse(JSON.stringify(doc)) as MixDoc;
+    saving = saving
+      .then(() => api.saveMix(snapshot))
+      .then(
+        () => undefined,
+        async (err: unknown) => {
+          await reload();
+          say(body.hidden ? fallbackStatus : status, message(err), 'error');
+        },
+      );
+  }
+
+  const fallbackStatus = h('div', { class: 'status', role: 'status', 'aria-live': 'polite' });
+  panel.append(fallbackStatus);
+
+  function crossfadeWith(prev: MixClip, c: MixClip): void {
+    const asked = Number(crossfade.value);
+    if (!(asked >= 1 && asked <= MAX_FADE_MS)) {
+      crossfade.setAttribute('aria-invalid', 'true');
+      say(status, `The crossfade length must be between 1 and ${MAX_FADE_MS} ms.`, 'error');
+      return;
+    }
+    crossfade.removeAttribute('aria-invalid');
+    // A crossfade cannot be longer than either clip.
+    const longest = Math.floor((Math.min(framesOf(prev), framesOf(c)) * 1000) / rate());
+    const ms = Math.max(1, Math.min(asked, longest));
+    const overlap = msToFrames(ms, rate());
+    prev.fadeOutMs = ms;
+    c.fadeInMs = ms;
+    c.at = Math.max(0, endOf(prev) - overlap);
+    commit();
+    say(status, `${ms < asked ? `The shorter clip is only ${longest} ms long, so the crossfade is ${ms} ms. ` : ''}The two clips overlap by ${count(overlap)} frames (${ms} ms): the first fades out while the second fades in.`);
+  }
+
+  function newId(): string {
+    for (;;) {
+      const id = `c${Math.random().toString(36).slice(2, 10)}`;
+      if (!doc.clips.some((c) => c.id === id)) return id;
+    }
+  }
+
+  function full(): boolean {
+    if (doc.clips.length < MAX_MIX_CLIPS) return false;
+    say(status, `A mix holds at most ${MAX_MIX_CLIPS} clips.`, 'error');
+    return true;
+  }
+
+  function duplicate(c: MixClip): void {
+    if (full()) return;
+    const copy = { ...c, id: newId(), at: total() };
+    doc.clips.push(copy);
+    picked = copy.id;
+    say(status, '');
+    commit();
+  }
+
+  function remove(c: MixClip): void {
+    doc.clips = doc.clips.filter((x) => x !== c);
+    if (picked === c.id) picked = null;
+    if (!doc.clips.some((x) => sourceOf(x).media!.sampleRate === rate()) && doc.clips[0]) {
+      // The rate came from the removed clip's source: take the first remaining clip's, and carry positions over.
+      const next = sourceOf(doc.clips[0]).media!.sampleRate;
+      for (const x of doc.clips) x.at = rescaleFrame(x.at, rate(), next);
+      playhead = rescaleFrame(playhead, rate(), next);
+      doc.sampleRate = next;
+    }
+    say(status, '');
+    commit();
+  }
+
+  rateSelect.addEventListener('change', () => {
+    const next = Number(rateSelect.value);
+    for (const c of doc.clips) c.at = rescaleFrame(c.at, rate(), next);
+    playhead = rescaleFrame(playhead, rate(), next);
+    doc.sampleRate = next;
+    commit();
+    say(status, `The mix is now ${count(next)} Hz. Each clip starts at the frame nearest to where it was.`);
+  });
+  masterGain.addEventListener('change', () => {
+    const v = masterGain.value.trim() === '' ? NaN : Number(masterGain.value);
+    if (!(v >= GAIN_MIN_DB && v <= GAIN_MAX_DB)) {
+      masterGain.setAttribute('aria-invalid', 'true');
+      say(status, `The mix gain must be between ${GAIN_MIN_DB} and ${GAIN_MAX_DB} dB.`, 'error');
+      return;
+    }
+    masterGain.removeAttribute('aria-invalid');
+    say(status, '');
+    doc.masterGainDb = v;
+    commit();
+  });
+  avoidBox.addEventListener('change', () => {
+    doc.avoidClipping = avoidBox.checked;
+    commit();
+  });
+
+  // ---- playing ----
+  async function play(): Promise<void> {
+    if (total() / rate() > MAX_PREVIEW_SECONDS) {
+      say(status, `A mix can be played here up to ${MAX_PREVIEW_SECONDS / 60} minutes. Export it to hear a longer one.`);
+      return;
+    }
+    o.onPlay();
+    say(status, 'Rendering the mix…');
+    try {
+      await saving;
+      const render = await player.play(JSON.parse(JSON.stringify(doc)) as MixDoc, playhead);
+      if (render) say(status, `Playing the mix as an export will hold it. ${levelNote(render)}${render.masterGainDb !== 0 ? ` Mix gain ${db(render.masterGainDb)}.` : ''}`);
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) say(status, message(err), 'error');
+    }
+  }
+
+  async function togglePlay(): Promise<void> {
+    if (player.playing) {
+      playhead = Math.min(player.position() ?? playhead, total());
+      player.stop();
+      showPlayhead(playhead);
+      return;
+    }
+    if (playhead >= total()) playhead = 0;
+    await play();
+  }
+
+  player.onChange = (playing) => {
+    playButton.textContent = playing ? 'Stop mix' : 'Play mix';
+    if (!playing) {
+      showPlayhead(playhead);
+      return;
+    }
+    const tick = () => {
+      const pos = player.position();
+      if (pos === null) return;
+      showPlayhead(pos);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  };
+
+  // ---- exporting ----
+  async function doExport(): Promise<void> {
+    exportButton.disabled = true;
+    say(exportStatus, 'Rendering, encoding and checking the file…');
+    try {
+      await saving;
+      const result = await api.exportMix({ mix: doc, format: formatSelect.value as FormatId, quality: qualitySelect.value, name: nameInput.value });
+      say(exportStatus, '');
+      results.prepend(resultCard(result));
+    } catch (err) {
+      say(exportStatus, message(err), 'error');
+    } finally {
+      exportButton.disabled = false;
+    }
+  }
+
+  function resultCard(r: MixExportResult): HTMLElement {
+    const verdict = mixVerdict(r);
+    const resampled = r.clips.filter((c) => c.resampledFrames !== null);
+    return h(
+      'article',
+      { class: `result ${verdict.level}` },
+      h('h4', {}, r.filename),
+      h(
+        'p',
+        { class: 'meta' },
+        `${formatTime(r.frames, r.sampleRate)} · ${r.clips.length} ${r.clips.length === 1 ? 'clip' : 'clips'} · ${count(r.sampleRate)} Hz, ${channelsLabel(r.channels)} · ${FORMATS[r.format].label} ${FORMATS[r.format].qualities.find((q) => q.id === r.quality)?.label ?? ''} · ${bytes(r.bytes)}${r.masterGainDb !== 0 ? ` · mix gain ${db(r.masterGainDb)}` : ''}`,
+      ),
+      h('p', { class: 'verdict' }, verdict.text),
+      resampled.length > 0 &&
+        h(
+          'ul',
+          { class: 'meta resampled' },
+          ...resampled.map((c) =>
+            h(
+              'li',
+              {},
+              `“${c.title}” was resampled from ${count(c.sourceSampleRate)} Hz: ${count(c.end - c.start)} source frames became ${count(c.frames)} frames of the mix${c.resampledFrames === c.frames ? '' : ` (ffmpeg’s resampler produced ${count(c.resampledFrames!)}; ${c.resampledFrames! > c.frames ? 'the extra was dropped' : 'the rest is silence'})`}.`,
+            ),
+          ),
+        ),
+      h('audio', { controls: true, preload: 'metadata', crossorigin: HOSTED && 'anonymous', src: api.mixExportUrl(r.id) }),
+      h(
+        'div',
+        { class: 'row' },
+        h(
+          'a',
+          {
+            class: 'button primary',
+            href: api.mixExportUrl(r.id, true),
+            download: r.filename,
+            onclick: (ev: Event) => {
+              ev.preventDefault();
+              api.mixExportBlob(r.id).then(
+                (blob) => saveBlob(blob, r.filename),
+                (err: unknown) => say(exportStatus, message(err), 'error'),
+              );
+            },
+          },
+          'Download',
+        ),
+        h('details', {}, h('summary', {}, 'SHA-256'), h('code', {}, r.sha256)),
+      ),
+    );
+  }
+
+  // ---- the outside ----
+  async function reload(): Promise<void> {
+    player.stop();
+    try {
+      const [list, saved] = await Promise.all([api.sources(), api.mix()]);
+      sources = new Map(list.filter((s) => s.state === 'ready' && s.media).map((s) => [s.id, s]));
+      // A clip whose source this page cannot see cannot be drawn; the server holds the same rule.
+      doc = { ...saved, clips: saved.clips.filter((c) => sources.has(c.sourceId)) };
+      if (picked && !doc.clips.some((c) => c.id === picked)) picked = null;
+      say(fallbackStatus, '');
+      render();
+    } catch (err) {
+      say(fallbackStatus, message(err), 'error');
+    }
+  }
+
+  async function add(source: SourceInfo, start: number, end: number): Promise<string> {
+    await saving;
+    if (source.media!.channels > 2) throw new ApiError(`“${source.title}” has ${source.media!.channels} channels; a mix takes mono and stereo sources.`);
+    if (doc.clips.length >= MAX_MIX_CLIPS) throw new ApiError(`A mix holds at most ${MAX_MIX_CLIPS} clips.`);
+    sources.set(source.id, source);
+    if (doc.clips.length === 0) doc = { ...doc, sampleRate: source.media!.sampleRate, clips: [] };
+    const clip: MixClip = { id: newId(), sourceId: source.id, start, end, at: total(), gainDb: 0, fadeInMs: 0, fadeOutMs: 0 };
+    doc.clips.push(clip);
+    picked = clip.id;
+    if (!nameEdited && doc.clips.length === 1) nameInput.value = `${source.title} mix`;
+    say(status, '');
+    commit();
+    return `Added to the mix as clip ${doc.clips.indexOf(clip) + 1}, starting at ${time(clip.at)}.`;
+  }
+
+  return { panel, add, reload, stop: () => player.stop() };
+}

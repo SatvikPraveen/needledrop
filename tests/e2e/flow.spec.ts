@@ -23,8 +23,8 @@ test('type a range, export it, and the file holds exactly those frames', async (
   page.on('pageerror', (e) => errors.push(e.message));
   await load(page);
 
-  await expect(page.locator('.facts')).toContainText('PCM_S16LE 16-bit');
-  await expect(page.locator('.facts')).toContainText('0:08.000 (352,800 frames)');
+  await expect(page.locator('.editor .facts')).toContainText('PCM_S16LE 16-bit');
+  await expect(page.locator('.editor .facts')).toContainText('0:08.000 (352,800 frames)');
   await expect(page.locator('.exact')).toContainText('Frames 0 to 352,800');
 
   await setTime(page, 'Start time', '0:02.500');
@@ -47,14 +47,14 @@ test('type a range, export it, and the file holds exactly those frames', async (
   await expect(page.getByLabel('End time')).toHaveValue('0:02.750');
 
   // A lossless 16-bit source defaults to a lossless 16-bit export.
-  await expect(page.getByLabel('Format')).toHaveValue('flac');
-  await expect(page.getByLabel('Quality')).toHaveValue('16');
-  await page.getByLabel('Format').selectOption('wav');
-  await expect(page.getByLabel('Quality')).toHaveValue('16');
-  await expect(page.getByLabel('File name')).toHaveValue('Test Signal 0m02.500s-0m02.750s');
+  await expect(page.getByLabel('Format', { exact: true })).toHaveValue('flac');
+  await expect(page.getByLabel('Quality', { exact: true })).toHaveValue('16');
+  await page.getByLabel('Format', { exact: true }).selectOption('wav');
+  await expect(page.getByLabel('Quality', { exact: true })).toHaveValue('16');
+  await expect(page.getByLabel('File name', { exact: true })).toHaveValue('Test Signal 0m02.500s-0m02.750s');
 
   await page.getByRole('button', { name: 'Export sample' }).click();
-  const card = page.locator('.result').first();
+  const card = page.locator('.editor .result').first();
   await expect(card.locator('.verdict')).toHaveText('Checked by decoding the file again: all 11,025 frames are identical to the cut.');
   await expect(card).toHaveClass(/ok/);
 
@@ -91,7 +91,7 @@ test('keys and the pointer set the range; the selection plays', async ({ page })
   const box = (await wave.boundingBox())!;
   // The whole 8 s source fits the view: a click a quarter of the way along is 2 s.
   await page.mouse.click(box.x + box.width / 4, box.y + 100);
-  await expect(page.locator('.transport .readout')).toHaveText(/Playhead 0:0[12]\.\d{3}/);
+  await expect(page.locator('.editor .transport .readout')).toHaveText(/Playhead 0:0[12]\.\d{3}/);
   await page.keyboard.press('i');
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('ArrowRight');
@@ -123,7 +123,7 @@ test('keys and the pointer set the range; the selection plays', async ({ page })
   await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Zero crossing' }).first().click();
-  await expect(page.locator('.panel[aria-labelledby="editor-h"] > .status')).toContainText(/zero crossing/);
+  await expect(page.locator('.editor > .status')).toContainText(/zero crossing/);
 });
 
 test('no sideways scroll at phone width', async ({ page }) => {

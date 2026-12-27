@@ -517,6 +517,111 @@ input.time {
   overflow-wrap: anywhere;
 }
 
+/* ---- mix ---- */
+
+canvas.timeline {
+  height: 72px;
+  margin: 10px 0 0;
+  cursor: pointer;
+}
+
+.clips {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+  counter-reset: clip;
+}
+
+.clip {
+  counter-increment: clip;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  padding: 10px 12px;
+  min-width: 0;
+}
+
+.clip.picked {
+  border-left-color: var(--accent);
+}
+
+.clip-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.clip-head .name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.clip-head .name::before {
+  content: counter(clip) ". ";
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.clip-head .meta {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.clip-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 8px 0;
+}
+
+.clip-field {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.clip-field span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.clip-field input {
+  width: 100%;
+  min-width: 0;
+}
+
+.clip-field input.time {
+  font-size: 16px;
+}
+
+.clip-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mix-settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.mix-settings input[type="number"] {
+  width: 96px;
+}
+
+.result ul.resampled {
+  padding-left: 18px;
+}
+
 /* ---- keys, footer ---- */
 
 .keys dl {
@@ -547,6 +652,9 @@ footer {
 /* ---- narrow screens ---- */
 
 @media (max-width: 720px) {
+  .clip-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .selection {
     grid-template-columns: 1fr;
   }

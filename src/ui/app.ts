@@ -1,9 +1,10 @@
-/** The page: load a source, choose a range, export it. */
+/** The page: load a source, choose a range, export it or add it to the mix. */
 import { api, API_BASE, ApiError, HOSTED, Unreachable } from '../api.ts';
 import { Player } from '../player.ts';
 import { COOKIE_BROWSERS, FORMATS, FORMAT_IDS, MAX_PREVIEW_SECONDS, type CookieBrowser, type ExportResult, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
 import { formatTime, formatTimeForName, parseTime, usToFrame } from '../../shared/time.ts';
-import { append, bytes, channelsLabel, clear, count, h } from './dom.ts';
+import { append, bytes, channelsLabel, clear, count, h, saveBlob } from './dom.ts';
+import { mountMix } from './mix.ts';
 import { exportVerdict, hostOf, roundingBound, sourceNote } from './verdict.ts';
 import { Waveform, type Selection } from './waveform.ts';
 
@@ -126,7 +127,7 @@ export async function mount(root: HTMLElement): Promise<void> {
 
   const editorPanel = h(
     'section',
-    { class: 'panel', 'aria-labelledby': 'editor-h', hidden: true },
+    { class: 'panel editor', 'aria-labelledby': 'editor-h', hidden: true },
     title,
     facts,
     overview,
@@ -161,6 +162,12 @@ export async function mount(root: HTMLElement): Promise<void> {
       h('div', { class: 'edge' }, h('label', { for: 'length' }, 'Length'), lengthInput, h('p', { class: 'hint' }, 'Changing the length moves the end.')),
     ),
     exact,
+    h(
+      'div',
+      { class: 'row' },
+      h('button', { type: 'button', onclick: () => void addToMix() }, 'Add selection to mix'),
+      h('span', { class: 'hint' }, 'Puts these frames at the end of the mix below, where clips are placed, overlapped and crossfaded.'),
+    ),
     editorStatus,
     h(
       'form',
@@ -193,6 +200,16 @@ export async function mount(root: HTMLElement): Promise<void> {
     results,
   );
 
+  const mix = mountMix({
+    onPlay: () => player.stop(),
+    onShow: (info, start, end) => {
+      if (source?.id !== info.id) open(info);
+      else editorPanel.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+      setSelection({ start, end });
+      wave.fitRange(start, end);
+    },
+  });
+
   const footer = h('footer', {});
   clear(root);
   append(
@@ -201,10 +218,11 @@ export async function mount(root: HTMLElement): Promise<void> {
       'header',
       { class: 'masthead' },
       h('img', { class: 'mark', src: `${import.meta.env.BASE_URL}favicon.svg`, alt: '', width: 44, height: 44 }),
-      h('div', {}, h('h1', {}, 'Needledrop'), h('p', { class: 'tagline' }, 'Cut a sample out of a song, exact to one audio sample.')),
+      h('div', {}, h('h1', {}, 'Needledrop'), h('p', { class: 'tagline' }, 'Cut a sample out of a song, exact to one audio sample, and mix samples on a timeline.')),
     ),
     sourcePanel,
     editorPanel,
+    mix.panel,
     h(
       'section',
       { class: 'panel keys', 'aria-labelledby': 'keys-h' },
@@ -347,11 +365,13 @@ export async function mount(root: HTMLElement): Promise<void> {
                 class: 'small danger',
                 onclick: async () => {
                   try {
-                    await api.remove(s.id);
+                    const { removedClips } = await api.remove(s.id);
                     if (source?.id === s.id) close();
+                    say(sourceStatus, removedClips > 0 ? `Deleted “${s.title}”. ${removedClips === 1 ? 'The clip of it in the mix was' : `The ${removedClips} clips of it in the mix were`} removed too.` : '');
                   } catch (err) {
                     say(sourceStatus, message(err), 'error');
                   }
+                  void mix.reload();
                   void refreshRecent();
                 },
               },
@@ -602,12 +622,22 @@ export async function mount(root: HTMLElement): Promise<void> {
     }
   }
 
+  async function addToMix(): Promise<void> {
+    if (!source || !sel) return;
+    try {
+      say(editorStatus, await mix.add(source, sel.start, sel.end));
+    } catch (err) {
+      say(editorStatus, message(err), 'error');
+    }
+  }
+
   loopBox.addEventListener('change', () => {
     if (player.playing === 'clip') void playSelection();
   });
 
   player.onChange = (mode) => {
     playButton.textContent = mode === 'idle' ? 'Play' : 'Stop';
+    if (mode !== 'idle') mix.stop();
     if (mode === 'idle') {
       showPlayhead(playhead);
       return;
@@ -687,12 +717,7 @@ export async function mount(root: HTMLElement): Promise<void> {
 
   async function save(id: string, r: ExportResult): Promise<void> {
     try {
-      const url = URL.createObjectURL(await api.exportBlob(id, r.id));
-      const a = h('a', { href: url, download: r.filename, hidden: true });
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      saveBlob(await api.exportBlob(id, r.id), r.filename);
     } catch (err) {
       say(exportStatus, message(err), 'error');
     }
@@ -813,4 +838,5 @@ export async function mount(root: HTMLElement): Promise<void> {
     }
   }
   await refreshRecent();
+  await mix.reload();
 }

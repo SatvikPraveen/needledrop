@@ -10,7 +10,9 @@ const PAGE = 'http://127.0.0.1:4319/needledrop/';
 const SERVER = 'http://127.0.0.1:4318';
 const RATE = 44100;
 
-test('waits for the server, then loads, plays, exports and downloads across origins', async ({ page }) => {
+test('waits for the server, then loads, plays, exports and downloads across origins', async ({ page, request }) => {
+  // The server keeps one mix: start from an empty one.
+  expect((await request.put(`${SERVER}/api/mix`, { headers: { origin: SERVER }, data: { clips: [] } })).status()).toBe(200);
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
 
@@ -41,12 +43,12 @@ test('waits for the server, then loads, plays, exports and downloads across orig
   await page.getByRole('button', { name: 'Stop' }).click();
   await page.getByRole('button', { name: 'Play', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
-  await expect(page.locator('.transport .readout')).not.toHaveText('Playhead 0:00.000');
+  await expect(page.locator('.editor .transport .readout')).not.toHaveText('Playhead 0:00.000');
   await page.getByRole('button', { name: 'Stop' }).click();
 
-  await page.getByLabel('Format').selectOption('wav');
+  await page.getByLabel('Format', { exact: true }).selectOption('wav');
   await page.getByRole('button', { name: 'Export sample' }).click();
-  const card = page.locator('.result').first();
+  const card = page.locator('.editor .result').first();
   await expect(card.locator('.verdict')).toHaveText('Checked by decoding the file again: all 22,050 frames are identical to the cut.');
 
   const [download] = await Promise.all([page.waitForEvent('download'), card.getByRole('link', { name: 'Download' }).click()]);
@@ -56,6 +58,23 @@ test('waits for the server, then loads, plays, exports and downloads across orig
   let wrong = 0;
   for (let i = 0; i < 22_050; i++) if (data.readInt16LE(i * 4) !== signal(44_100 + i, 0, 16) || data.readInt16LE(i * 4 + 2) !== signal(44_100 + i, 1, 16)) wrong++;
   expect(wrong).toBe(0);
+
+  // The mix, too: saved, rendered for listening (its measurements come in a response header) and exported.
+  await page.getByRole('button', { name: 'Add selection to mix' }).click();
+  await expect(page.locator('.panel.mix .facts')).toHaveText('1 clip · 44,100 Hz, stereo · 0:00.500 (22,050 frames)');
+  await page.getByRole('button', { name: 'Play mix' }).click();
+  await expect(page.getByRole('button', { name: 'Stop mix' })).toBeVisible();
+  await expect(page.locator('.panel.mix .status').first()).toContainText('Playing the mix as an export will hold it.');
+  await page.getByRole('button', { name: 'Stop mix' }).click();
+  await page.getByLabel('Mix format').selectOption('flac');
+  await page.getByLabel('Mix quality').selectOption('16');
+  await page.getByRole('button', { name: 'Export mix' }).click();
+  const mixCard = page.locator('.panel.mix .result').first();
+  await expect(mixCard.locator('.verdict')).toContainText('all 22,050 frames are identical to the mix.');
+  const [mixFile] = await Promise.all([page.waitForEvent('download'), mixCard.getByRole('link', { name: 'Download' }).click()]);
+  expect(mixFile.suggestedFilename()).toBe('Hosted Signal mix.flac');
+  await page.getByRole('button', { name: 'Remove clip 1' }).click();
+  await expect(page.locator('.panel.mix')).toContainText('Nothing in the mix yet.');
   expect(errors).toEqual([]);
 });
 

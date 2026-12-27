@@ -17,6 +17,8 @@ export default defineConfig({
   timeout: 60_000,
   forbidOnly: !!process.env['CI'],
   retries: 0,
+  // One at a time: the tests share one server, and that server keeps one mix.
+  workers: 1,
   reporter: 'list',
   // Reduced motion: the page then jumps to the editor instead of scrolling smoothly,
   // so a test never measures the waveform while it is still moving.

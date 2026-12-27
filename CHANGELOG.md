@@ -17,4 +17,5 @@ First version.
 - The interface is published on GitHub Pages. It calls the server on the visitor's own machine, waits for it when it is
   not running, and is the only other origin the server grants access to.
 - Repository: protected `main`, CODEOWNERS, pull request template, Dependabot, security policy, contributing notes.
+- Playlist and manifest files are refused with a reason before any tool opens them; a malformed page path is a 404.
 - Local server on 127.0.0.1 with Host and Origin checks and a strict Content-Security-Policy.

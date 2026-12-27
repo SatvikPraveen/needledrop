@@ -12,6 +12,7 @@ import { createReadStream } from 'node:fs';
 import { open, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { FORMATS, type ExportRequest, type ExportResult, type ExportVerification, type FormatId, type MediaFacts } from '../shared/protocol.ts';
+import { fadeAt, fadeGain, fitFades } from '../shared/mix.ts';
 import { msToFrames } from '../shared/time.ts';
 import { readFrames } from './pcm.ts';
 import { lastLine, run } from './run.ts';
@@ -47,10 +48,7 @@ export function encoderArgs(format: FormatId, quality: string): string[] {
   }
 }
 
-/** Raised-cosine fade gain for position i of n: 0 at i = 0, rising to 1 at i = n. */
-export function fadeGain(i: number, n: number): number {
-  return 0.5 - 0.5 * Math.cos((Math.PI * i) / n);
-}
+export { fadeGain };
 
 /** Characters that cannot be in a file name on macOS, Windows or Linux are replaced. */
 export function safeFileName(name: string): string {
@@ -91,12 +89,7 @@ export function validateRequest(body: unknown, frames: number): ExportRequest {
  */
 async function writeCut(pcm: FileHandle, channels: number, sampleRate: number, req: ExportRequest, dest: string): Promise<{ fadeIn: number; fadeOut: number }> {
   const total = req.end - req.start;
-  let fadeIn = Math.min(msToFrames(req.fadeInMs, sampleRate), total);
-  let fadeOut = Math.min(msToFrames(req.fadeOutMs, sampleRate), total);
-  if (fadeIn + fadeOut > total) {
-    fadeIn = Math.floor((total * fadeIn) / (fadeIn + fadeOut));
-    fadeOut = total - fadeIn;
-  }
+  const { fadeIn, fadeOut } = fitFades(total, msToFrames(req.fadeInMs, sampleRate), msToFrames(req.fadeOutMs, sampleRate));
   const out = await open(dest, 'w');
   try {
     const chunk = 1 << 16;
@@ -107,11 +100,7 @@ async function writeCut(pcm: FileHandle, channels: number, sampleRate: number, r
       const fadeOutFrom = total - fadeOut;
       if (at < fadeIn || at + n > fadeOutFrom) {
         for (let i = 0; i < n; i++) {
-          const pos = at + i;
-          let g = 1;
-          if (pos < fadeIn) g *= fadeGain(pos, fadeIn);
-          // The last frame gets the same gain as the first frame of an equal fade-in, mirrored.
-          if (pos >= fadeOutFrom) g *= fadeGain(total - 1 - pos, fadeOut);
+          const g = fadeAt(at + i, total, fadeIn, fadeOut);
           if (g !== 1) for (let c = 0; c < channels; c++) data[i * channels + c]! *= g;
         }
       }
@@ -201,6 +190,48 @@ async function sha256(file: string): Promise<string> {
   return hash.digest('hex');
 }
 
+/** What is given to the encoder: a file of interleaved floats and its shape. */
+export interface Reference {
+  file: string;
+  frames: number;
+  sampleRate: number;
+  channels: number;
+}
+
+/**
+ * Encode the floats in `ref.file` to `file`, then decode `file` again and
+ * compare it with those floats. Removes `file` when anything fails.
+ */
+export async function encodeChecked(
+  tools: Tools,
+  ref: Reference,
+  out: { file: string; format: FormatId; quality: string; title: string },
+  signal: AbortSignal,
+): Promise<{ bytes: number; sha256: string; verification: ExportVerification }> {
+  try {
+    const rate = outputRate(out.format, ref.sampleRate);
+    const encoded = await run(
+      tools.ffmpeg,
+      [
+        '-nostdin', '-hide_banner', '-v', 'error',
+        '-f', 'f32le', '-ar', String(ref.sampleRate), '-ac', String(ref.channels), '-i', ref.file,
+        '-map_metadata', '-1', '-fflags', '+bitexact',
+        '-metadata', `title=${out.title}`,
+        ...(rate === ref.sampleRate ? [] : ['-ar', String(rate)]),
+        ...encoderArgs(out.format, out.quality),
+        '-y', out.file,
+      ],
+      { signal },
+    );
+    if (encoded.code !== 0) throw new Error(`ffmpeg could not encode the audio: ${lastLine(encoded.stderr)}`);
+    const verification = await verify(tools, out.file, ref.file, ref.frames, ref.sampleRate, ref.channels, signal);
+    return { bytes: (await stat(out.file)).size, sha256: await sha256(out.file), verification };
+  } catch (err) {
+    await rm(out.file, { force: true });
+    throw err;
+  }
+}
+
 export async function exportSample(
   tools: Tools,
   source: { media: MediaFacts; dir: string; pcm: FileHandle; frames: number },
@@ -216,27 +247,12 @@ export async function exportSample(
   const file = path.join(dir, `${id}.${spec.ext}`);
   try {
     const fades = await writeCut(source.pcm, channels, sampleRate, req, cut);
-    const rate = outputRate(req.format, sampleRate);
-    const encoded = await run(
-      tools.ffmpeg,
-      [
-        '-nostdin', '-hide_banner', '-v', 'error',
-        '-f', 'f32le', '-ar', String(sampleRate), '-ac', String(channels), '-i', cut,
-        '-map_metadata', '-1', '-fflags', '+bitexact',
-        '-metadata', `title=${req.name}`,
-        ...(rate === sampleRate ? [] : ['-ar', String(rate)]),
-        ...encoderArgs(req.format, req.quality),
-        '-y', file,
-      ],
-      { signal },
-    );
-    if (encoded.code !== 0) throw new Error(`ffmpeg could not encode the sample: ${lastLine(encoded.stderr)}`);
-    const verification = await verify(tools, file, cut, req.end - req.start, sampleRate, channels, signal);
+    const checked = await encodeChecked(tools, { file: cut, frames: req.end - req.start, sampleRate, channels }, { file, format: req.format, quality: req.quality, title: req.name }, signal);
     const result: ExportResult = {
       id,
       filename: `${req.name}.${spec.ext}`,
-      bytes: (await stat(file)).size,
-      sha256: await sha256(file),
+      bytes: checked.bytes,
+      sha256: checked.sha256,
       format: req.format,
       quality: req.quality,
       start: req.start,
@@ -245,13 +261,15 @@ export async function exportSample(
       sourceChannels: channels,
       fadeInFrames: fades.fadeIn,
       fadeOutFrames: fades.fadeOut,
-      verification,
+      verification: checked.verification,
     };
-    await writeFile(path.join(dir, `${id}.json`), JSON.stringify(result));
+    try {
+      await writeFile(path.join(dir, `${id}.json`), JSON.stringify(result));
+    } catch (err) {
+      await rm(file, { force: true });
+      throw err;
+    }
     return result;
-  } catch (err) {
-    await rm(file, { force: true });
-    throw err;
   } finally {
     await rm(cut, { force: true });
   }

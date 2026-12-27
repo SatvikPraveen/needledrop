@@ -203,6 +203,12 @@ npm run typecheck
 npm run build:pages # the GitHub Pages copy, into dist-pages/
 ```
 
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the rules every change keeps and what to run before a pull
+request, and [SECURITY.md](SECURITY.md) for what counts as a security issue here and how to report one
+privately.
+
 ## Use
 
 For personal use with audio you have the right to use. Downloading from a site is subject to

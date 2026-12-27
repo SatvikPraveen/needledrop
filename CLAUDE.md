@@ -23,6 +23,10 @@ calls the server on the visitor's machine.
   push, changes arrive through a pull request with every review thread resolved, and the CI job
   "typecheck, unit, integration (ffmpeg + yt-dlp), e2e (chromium)" must pass on a branch that is up to date
   with `main`. Nobody bypasses it. If that job is renamed in `ci.yml`, change the ruleset in the same pull request.
+- Repository settings match airgap and stay on: Dependabot alerts and security updates, secret scanning with push
+  protection, private vulnerability reporting; default workflow token is read-only.
+- Dependabot opens grouped monthly pull requests. Re-commit their content under the owner's address before it
+  reaches `main`, as in airgap, so every commit on `main` has the owner as author and committer.
 - Commit often, in small steps, with a message that says what changed and why.
 
 ## Wording

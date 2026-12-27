@@ -52,6 +52,23 @@ export function sourceNote(m: MediaFacts): string {
   return 'Lossy source: a WAV or FLAC export keeps the decoded sound exactly; it cannot restore what the original encoding removed.';
 }
 
+/**
+ * The host name of the first candidate that is a URL, for showing where a source came from.
+ * The page address an extractor reports is free text from another site and need not be a URL.
+ */
+export function hostOf(...candidates: (string | null | undefined)[]): string {
+  for (const c of candidates) {
+    if (!c) continue;
+    try {
+      const host = new URL(c).hostname;
+      if (host) return host;
+    } catch {
+      // try the next one
+    }
+  }
+  return 'a link';
+}
+
 /** Largest distance between a typed time and the frame it is rounded to, e.g. "11.3 µs". */
 export function roundingBound(sampleRate: number): string {
   return `${(500_000 / sampleRate).toFixed(1)} µs`;

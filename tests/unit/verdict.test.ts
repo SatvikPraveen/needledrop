@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ExportResult } from '../../shared/protocol.ts';
-import { dbfs, exportVerdict, roundingBound, sourceNote } from '../../src/ui/verdict.ts';
+import { dbfs, exportVerdict, hostOf, roundingBound, sourceNote } from '../../src/ui/verdict.ts';
 
 const base: ExportResult = {
   id: 'abc',
@@ -58,6 +58,12 @@ describe('notes', () => {
     expect(sourceNote({ ...m, lossless: true, bitsPerSample: 16 })).toContain('at 16-bit or more is identical');
     expect(sourceNote({ ...m, lossless: true, bitsPerSample: 24 })).toContain('at 24-bit or float is identical');
     expect(sourceNote({ ...m, codec: 'opus', lossless: false, bitsPerSample: null })).toContain('Lossy source');
+  });
+  it('names the host a source came from, whatever the extractor reported', () => {
+    expect(hostOf('https://www.youtube.com/watch?v=x', 'https://youtu.be/x')).toBe('www.youtube.com');
+    expect(hostOf('not a url', 'https://youtu.be/x')).toBe('youtu.be');
+    expect(hostOf(null, 'https://example.com/a.mp3')).toBe('example.com');
+    expect(hostOf('', undefined, 'still not a url')).toBe('a link');
   });
   it('numbers', () => {
     expect(dbfs(1)).toBe('0.0 dBFS');

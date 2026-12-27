@@ -4,7 +4,7 @@ import { Player } from '../player.ts';
 import { COOKIE_BROWSERS, FORMATS, FORMAT_IDS, MAX_PREVIEW_SECONDS, type CookieBrowser, type ExportResult, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
 import { formatTime, formatTimeForName, parseTime, usToFrame } from '../../shared/time.ts';
 import { append, bytes, channelsLabel, clear, count, h } from './dom.ts';
-import { exportVerdict, roundingBound, sourceNote } from './verdict.ts';
+import { exportVerdict, hostOf, roundingBound, sourceNote } from './verdict.ts';
 import { Waveform, type Selection } from './waveform.ts';
 
 const STATE_TEXT: Record<SourceInfo['state'], string> = {
@@ -381,7 +381,7 @@ export async function mount(root: HTMLElement): Promise<void> {
     title.textContent = info.title;
     clear(facts);
     const kbps = m.bitRate ? `, ${Math.round(m.bitRate / 1000)} kbit/s` : '';
-    const from = info.origin.kind === 'url' ? new URL(info.webpageUrl ?? info.origin.url).hostname : `file ${info.origin.name}`;
+    const from = info.origin.kind === 'url' ? hostOf(info.webpageUrl, info.origin.url) : `file ${info.origin.name}`;
     append(
       facts,
       `${info.uploader ? `${info.uploader} · ` : ''}${from} · ${m.codec.toUpperCase()}${m.bitsPerSample ? ` ${m.bitsPerSample}-bit` : ''}${kbps}, ${count(m.sampleRate)} Hz, ${channelsLabel(m.channels)} · ${formatTime(info.frames, m.sampleRate)} (${count(info.frames)} frames). `,

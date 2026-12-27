@@ -280,7 +280,12 @@ export async function startApp(opts: AppOptions): Promise<App> {
   const page = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> => {
     if (req.method !== 'GET' && req.method !== 'HEAD') throw new UserError('Method not allowed.', 405);
     if (!opts.distDir) throw new UserError('Not found.', 404);
-    const rel = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
+    let rel: string;
+    try {
+      rel = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
+    } catch {
+      throw new UserError('Not found.', 404);
+    }
     const file = path.join(opts.distDir, rel);
     if (!file.startsWith(opts.distDir + path.sep)) throw new UserError('Not found.', 404);
     let data: Buffer;

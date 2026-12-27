@@ -14,7 +14,7 @@ export interface Rig {
   close: () => Promise<void>;
 }
 
-export async function startRig(extraOrigins: readonly string[] = []): Promise<Rig> {
+export async function startRig(extraOrigins: readonly string[] = [], distDir: string | null = null): Promise<Rig> {
   const tools = await locateTools();
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'needledrop-test-'));
   const app = await startApp({
@@ -22,7 +22,7 @@ export async function startRig(extraOrigins: readonly string[] = []): Promise<Ri
     tools,
     limits: { maxSourceSeconds: 600, maxMediaBytes: 512 * 1024 ** 2 },
     port: 0,
-    distDir: null,
+    distDir,
     extraOrigins,
     version: 'test',
   });

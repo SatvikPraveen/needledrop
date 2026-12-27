@@ -119,6 +119,38 @@ describe('bad requests', () => {
   });
 });
 
+describe('the built page', () => {
+  it('is served from its folder only, and a malformed path is a 404, not a server error', async () => {
+    const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'needledrop-dist-'));
+    await writeFile(path.join(dir, 'index.html'), '<!doctype html><title>t</title>');
+    await writeFile(path.join(dir, '..', 'needledrop-outside.txt'), 'outside');
+    const site = await startRig([], dir);
+    try {
+      const host = new URL(site.origin).host;
+      const get = async (p: string) => {
+        const { port } = new URL(site.origin);
+        return new Promise<number>((resolve, reject) => {
+          http.get({ host: '127.0.0.1', port, path: p, headers: { host } }, (res) => resolve(res.resume().statusCode ?? 0)).on('error', reject);
+        });
+      };
+      expect(await get('/')).toBe(200);
+      expect(await get('/index.html')).toBe(200);
+      expect(await get('/missing.js')).toBe(404);
+      expect(await get('/%E0%A4%A')).toBe(404);
+      expect(await get('/../needledrop-outside.txt')).toBe(404);
+      expect(await get('/..%2fneedledrop-outside.txt')).toBe(404);
+      expect(await get('/%2e%2e/needledrop-outside.txt')).toBe(404);
+    } finally {
+      await site.close();
+      await rm(dir, { recursive: true, force: true });
+      await rm(path.join(dir, '..', 'needledrop-outside.txt'), { force: true });
+    }
+  });
+});
+
 describe('sources', () => {
   it('are listed, survive a restart of the store, and can be deleted', async () => {
     const info = await upload(rig, 'keep.wav', signalWav(8000, 8000, 1, 16));

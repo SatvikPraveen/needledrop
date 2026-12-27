@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!--
+      The Content-Security-Policy is sent as a response header by the local
+      server (server/http.ts): the page may load scripts, styles and media from
+      this server only, and may connect to this server only. There are no
+      remote assets, fonts, analytics or third-party requests.
+    -->
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="Cut a sample out of a song, exact to one audio sample. Runs on your own machine." />
+    <title>Needledrop</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <main id="app" aria-busy="true">
+      <noscript>Needledrop needs JavaScript.</noscript>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

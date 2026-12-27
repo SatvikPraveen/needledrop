@@ -1,0 +1,18 @@
+# Default owner for everything in the repository.
+*                       @SatvikPraveen
+
+# The boundary between the server and other web sites: the Host and Origin
+# checks, the origins granted CORS, and the policies the pages carry.
+/server/http.ts         @SatvikPraveen
+/server/main.ts         @SatvikPraveen
+/vite.config.ts         @SatvikPraveen
+/index.html             @SatvikPraveen
+
+# Where a link becomes a command line, and where the cut is made and checked.
+/server/store.ts        @SatvikPraveen
+/server/export.ts       @SatvikPraveen
+/server/pcm.ts          @SatvikPraveen
+/shared/time.ts         @SatvikPraveen
+
+# What runs in CI and what is deployed.
+/.github/               @SatvikPraveen

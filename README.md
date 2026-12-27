@@ -221,3 +221,7 @@ The licence below covers Needledrop's code, not the audio you put through it.
 Needledrop is released under the [Apache License 2.0](LICENSE); see [NOTICE](NOTICE) for the
 copyright line. It bundles no third-party software. `ffmpeg`, `ffprobe` and `yt-dlp` are separate
 programs that you install yourself, each under its own licence.
+
+---
+
+If this was useful, a star helps others find it.

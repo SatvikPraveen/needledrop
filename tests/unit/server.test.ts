@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { encoderArgs, fadeGain, outputRate, safeFileName, validateRequest } from '../../server/export.ts';
 import { parseRange } from '../../server/http.ts';
 import { floatTo16, wav16Header } from '../../server/pcm.ts';
+import { ffmpegNote } from '../../server/tools.ts';
 
 describe('parseRange', () => {
   it('reads the forms players send', () => {
@@ -13,6 +14,17 @@ describe('parseRange', () => {
     expect(parseRange('bytes=100-', 100)).toBe('unsatisfiable');
     expect(parseRange('bytes=5-2', 100)).toBe('unsatisfiable');
     expect(parseRange('items=0-1', 100)).toBeNull();
+  });
+});
+
+describe('ffmpeg version', () => {
+  it('notes a version older than the tested one, and only then', () => {
+    expect(ffmpegNote('9.1')).toBeNull();
+    expect(ffmpegNote('n9.1')).toBeNull();
+    expect(ffmpegNote('10.0')).toBeNull();
+    expect(ffmpegNote('N-118000-gabcdef')).toBeNull();
+    expect(ffmpegNote('8.0.1-3ubuntu2')).toContain('This is ffmpeg 8.0.1-3ubuntu2');
+    expect(ffmpegNote('6.1.1')).toContain('brew upgrade ffmpeg');
   });
 });
 

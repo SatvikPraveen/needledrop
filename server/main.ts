@@ -50,6 +50,7 @@ try {
   });
   console.log(`Needledrop is running at ${app.url}`);
   console.log(`  ffmpeg ${tools.ffmpegVersion}, yt-dlp ${tools.ytdlpVersion ?? 'not installed (links are unavailable; files work)'}`);
+  if (tools.ffmpegNote) console.log(`  NOTE: ${tools.ffmpegNote}`);
   console.log(`  decoded sources are kept in ${app.store.dataDir}`);
   console.log('  Ctrl+C stops it.');
   if (flag('--open')) spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [app.url], { stdio: 'ignore', detached: true }).unref();

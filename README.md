@@ -22,12 +22,16 @@ npm start
 This builds the page, starts the local server and opens **http://127.0.0.1:4317** in your browser.
 Ctrl+C in the terminal stops it. While it runs, that address is the app.
 
-Needs Node 22.18 or later, and on the machine: `ffmpeg` (with `ffprobe`) and, for links, `yt-dlp`.
+Needs Node 22.18 or later, and on the machine: `ffmpeg` 9 or later (with `ffprobe`) and, for links, `yt-dlp`.
 
 ```sh
 brew install ffmpeg yt-dlp
 npm install        # once, after cloning
 ```
+
+The ffmpeg version matters. The accuracy tests pass with ffmpeg 9.1. With ffmpeg 8.0.1 they fail:
+it leaves the encoder's padding on the end of AAC and WebM audio (a few milliseconds of extra
+frames; starts are unaffected). Needledrop says so on its page when it finds an older ffmpeg.
 
 `yt-dlp` has to keep up with the sites it reads. If a link that used to load stops loading,
 `brew upgrade yt-dlp` is the first thing to try.
@@ -158,7 +162,7 @@ view at odd byte ranges; the waveform index against the samples; loading through
 local test server; and the Host, Origin and input checks.
 
 CI (`.github/workflows/ci.yml`) runs the same three suites on every push to `main` and every pull
-request, on one Linux runner with the distribution's ffmpeg, yt-dlp and Playwright's Chromium.
+request, on one Linux runner with ffmpeg 9.1, yt-dlp and Playwright's Chromium.
 
 ## Development
 

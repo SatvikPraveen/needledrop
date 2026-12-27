@@ -9,6 +9,23 @@ export interface Tools {
   ytdlp: string | null;
   ffmpegVersion: string;
   ytdlpVersion: string | null;
+  /** A sentence for the user when this ffmpeg is older than the one the accuracy tests pass with; null otherwise. */
+  ffmpegNote: string | null;
+}
+
+/**
+ * The accuracy tests pass with ffmpeg 9.1. With ffmpeg 8.0.1 they do not: AAC in
+ * M4A and Opus in WebM decode with the encoder's end padding left on (512 and
+ * 336 extra frames on a 4 s test file), and an M4A export reads back up to one
+ * AAC frame long. Starts are unaffected; ends of such sources are.
+ */
+export const TESTED_FFMPEG_MAJOR = 9;
+
+/** The note for a version string, or null when the version is new enough or is not a release number (a git build). */
+export function ffmpegNote(version: string): string | null {
+  const major = /^n?(\d+)\./.exec(version)?.[1];
+  if (major === undefined || Number(major) >= TESTED_FFMPEG_MAJOR) return null;
+  return `This is ffmpeg ${version}. Needledrop's accuracy tests pass with ffmpeg ${TESTED_FFMPEG_MAJOR} or later; older versions leave a few milliseconds of encoder padding at the end of AAC and WebM audio. Upgrade with: brew upgrade ffmpeg`;
 }
 
 /** Homebrew's directories are added because an app started from a GUI does not have them on PATH. */
@@ -44,5 +61,5 @@ export async function locateTools(): Promise<Tools> {
     const y = await run(ytdlp, ['--version'], { captureStdout: true });
     ytdlpVersion = y.code === 0 ? y.stdout.trim() : null;
   }
-  return { ffmpeg, ffprobe, ytdlp: ytdlpVersion ? ytdlp : null, ffmpegVersion, ytdlpVersion };
+  return { ffmpeg, ffprobe, ytdlp: ytdlpVersion ? ytdlp : null, ffmpegVersion, ytdlpVersion, ffmpegNote: ffmpegNote(ffmpegVersion) };
 }

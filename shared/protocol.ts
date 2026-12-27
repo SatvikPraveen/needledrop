@@ -164,6 +164,8 @@ export interface Health {
   ok: true;
   version: string;
   ffmpeg: string;
+  /** Set when this ffmpeg is older than the one the accuracy tests pass with. */
+  ffmpegNote: string | null;
   ytdlp: string | null;
   maxSourceSeconds: number;
   dataDir: string;

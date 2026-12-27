@@ -737,6 +737,7 @@ export async function mount(root: HTMLElement): Promise<void> {
   try {
     const health = await api.health();
     footer.textContent = `Needledrop ${health.version} · ffmpeg ${health.ffmpeg} · yt-dlp ${health.ytdlp ?? 'not installed'} · sources up to ${Math.round(health.maxSourceSeconds / 60)} minutes · decoded audio is kept in ${health.dataDir}`;
+    if (health.ffmpegNote) say(sourceStatus, health.ffmpegNote);
     if (!health.ytdlp) {
       setBusy(true);
       say(sourceStatus, 'yt-dlp is not installed, so links cannot be loaded; files can. Install it with “brew install yt-dlp” and restart Needledrop.', 'error');

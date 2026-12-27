@@ -34,10 +34,19 @@ jobs:
 
       # The integration tests run the real tools. The link test serves its file
       # from a local test server, so nothing is downloaded from any site.
-      - name: Install ffmpeg and yt-dlp
+      #
+      # ffmpeg 9.1, the version the app is developed with, from the BtbN static
+      # builds. The distribution's ffmpeg (8.0.1 when this was written) fails the
+      # accuracy tests: it leaves encoder padding on the end of AAC and WebM audio.
+      # The "n9.1-latest" asset goes away when 9.1 leaves upstream's supported
+      # branches; move to the next release then, and update TESTED_FFMPEG_MAJOR
+      # in server/tools.ts if the major changes.
+      - name: Install ffmpeg 9.1 and yt-dlp
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
+          curl -fsSL -o /tmp/ffmpeg.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-linux64-gpl-9.1.tar.xz
+          mkdir -p "$HOME/ffmpeg" && tar -xJf /tmp/ffmpeg.tar.xz -C "$HOME/ffmpeg" --strip-components=1
+          echo "$HOME/ffmpeg/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/ffmpeg/bin:$PATH"
           pipx install yt-dlp
           ffmpeg -version | head -1
           yt-dlp --version

@@ -131,6 +131,7 @@ export async function startApp(opts: AppOptions): Promise<App> {
         ok: true,
         version: opts.version,
         ffmpeg: opts.tools.ffmpegVersion,
+        ffmpegNote: opts.tools.ffmpegNote,
         ytdlp: opts.tools.ytdlpVersion,
         maxSourceSeconds: opts.limits.maxSourceSeconds,
         dataDir: opts.dataDir,

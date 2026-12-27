@@ -1,0 +1,341 @@
+/** Mixing: what is summed, where it lands, and that the written file holds it. */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { dbToGain, fadeAt, PROTECT_PEAK, type MixClip, type MixDoc, type MixExportResult, type MixRender } from '../../shared/mix.ts';
+import type { SourceInfo } from '../../shared/protocol.ts';
+import { KEPT_MIX_EXPORTS } from '../../server/mix.ts';
+import { readdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { startApp } from '../../server/http.ts';
+import { decodeWith, signal, signalWav, startRig, upload, wavData, wavFile, type Rig } from './helpers.ts';
+
+const HOSTED_PAGE = 'https://pages.example';
+const RATE = 44100;
+
+let rig: Rig;
+let stereo: SourceInfo;
+let mono: SourceInfo;
+let other: SourceInfo;
+let loud: SourceInfo;
+
+/** A 48 kHz mono file, silent except for one full-scale sample at frame 24000 (0.5 s). */
+function impulseWav(): Buffer {
+  const data = Buffer.alloc(48000 * 2);
+  data.writeInt16LE(32767, 24000 * 2);
+  return wavFile(data, 48000, 1, 16);
+}
+
+/** A stereo file holding the same value, 0.75 of full scale, in every sample. */
+function constantWav(frames: number): Buffer {
+  const data = Buffer.alloc(frames * 4);
+  for (let i = 0; i < frames * 2; i++) data.writeInt16LE(24576, i * 2);
+  return wavFile(data, RATE, 2, 16);
+}
+
+beforeAll(async () => {
+  rig = await startRig([HOSTED_PAGE]);
+  stereo = await upload(rig, 'stereo.wav', signalWav(RATE * 2, RATE, 2, 16));
+  mono = await upload(rig, 'mono.wav', signalWav(RATE, RATE, 1, 16));
+  other = await upload(rig, 'impulse.wav', impulseWav());
+  loud = await upload(rig, 'loud.wav', constantWav(RATE));
+});
+afterAll(async () => {
+  await rig.close();
+});
+
+let n = 0;
+const clip = (source: SourceInfo, start: number, end: number, at: number, more: Partial<MixClip> = {}): MixClip => ({ id: `c${n++}`, sourceId: source.id, start, end, at, gainDb: 0, fadeInMs: 0, fadeOutMs: 0, ...more });
+const mix = (clips: MixClip[], more: Partial<MixDoc> = {}): MixDoc => ({ sampleRate: RATE, clips, masterGainDb: 0, avoidClipping: false, ...more });
+const s16 = (frame: number, channel: number) => signal(frame, channel, 16) / 32768;
+
+function send(method: string, path: string, body: unknown, origin = rig.origin): Promise<Response> {
+  return fetch(`${rig.origin}${path}`, { method, headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+}
+
+async function preview(doc: MixDoc): Promise<{ data: Float32Array; render: MixRender }> {
+  const res = await send('POST', '/api/mix/preview', doc);
+  if (res.status !== 200) throw new Error(`preview failed: ${res.status} ${await res.text()}`);
+  return { data: new Float32Array(await res.arrayBuffer()), render: JSON.parse(res.headers.get('x-needledrop-render')!) as MixRender };
+}
+
+async function exportMix(doc: MixDoc, format: string, quality: string, name = 'mix'): Promise<{ result: MixExportResult; file: Buffer }> {
+  const res = await send('POST', '/api/mix/exports', { mix: doc, format, quality, name });
+  if (res.status !== 201) throw new Error(`export failed: ${res.status} ${await res.text()}`);
+  const result = (await res.json()) as MixExportResult;
+  const file = Buffer.from(await (await fetch(`${rig.origin}/api/mix/exports/${result.id}`)).arrayBuffer());
+  return { result, file };
+}
+
+describe('what a mix holds', () => {
+  it('one clip at 0 dB without fades is the cut itself, bit for bit', async () => {
+    const { result, file } = await exportMix(mix([clip(stereo, 1000, 23050, 0)]), 'wav', '16');
+    expect(result).toMatchObject({ sampleRate: RATE, channels: 2, frames: 22050, overSamples: 0, protectionGainDb: 0, filename: 'mix.wav' });
+    expect(result.verification).toMatchObject({ inputFrames: 22050, decodedFrames: 22050, compared: { identical: true, maxAbsDiff: 0 } });
+    const { fmt, data } = wavData(file);
+    expect(fmt).toEqual({ format: 1, channels: 2, sampleRate: RATE, bits: 16 });
+    expect(data.length).toBe(22050 * 4);
+    let wrong = 0;
+    for (let i = 0; i < 22050; i++) {
+      if (data.readInt16LE(i * 4) !== signal(1000 + i, 0, 16) || data.readInt16LE(i * 4 + 2) !== signal(1000 + i, 1, 16)) wrong++;
+    }
+    expect(wrong).toBe(0);
+  });
+
+  it('clips land on the frame they are placed at, with silence between them', async () => {
+    const { data, render } = await preview(mix([clip(stereo, 500, 600, 30), clip(stereo, 40000, 40050, 200)]));
+    expect(render).toMatchObject({ frames: 250, channels: 2, sampleRate: RATE });
+    expect(data.length).toBe(250 * 2);
+    let wrong = 0;
+    for (let f = 0; f < 250; f++) {
+      for (let c = 0; c < 2; c++) {
+        const want = f >= 30 && f < 130 ? s16(500 + f - 30, c) : f >= 200 ? s16(40000 + f - 200, c) : 0;
+        if (data[f * 2 + c] !== Math.fround(want)) wrong++;
+      }
+    }
+    expect(wrong).toBe(0);
+  });
+
+  it('where clips overlap, each sample is their sum with gains and fades, rounded once', async () => {
+    // 10 ms fades are 441 frames; the second clip starts 300 frames in and is 6 dB down.
+    const a = clip(stereo, 0, 1000, 0, { fadeInMs: 10, fadeOutMs: 10 });
+    const b = clip(stereo, 5000, 6000, 300, { gainDb: -6, fadeInMs: 10 });
+    const { data, render } = await preview(mix([a, b], { masterGainDb: -3 }));
+    expect(render.frames).toBe(1300);
+    expect(render.clips).toEqual([]);
+    const master = dbToGain(-3);
+    let wrong = 0;
+    let peak = 0;
+    for (let f = 0; f < 1300; f++) {
+      for (let c = 0; c < 2; c++) {
+        let want = 0;
+        if (f < 1000) want += s16(f, c) * (1 * master * fadeAt(f, 1000, 441, 441));
+        if (f >= 300) want += s16(5000 + f - 300, c) * (dbToGain(-6) * master * fadeAt(f - 300, 1000, 441, 0));
+        if (data[f * 2 + c] !== Math.fround(want)) wrong++;
+        peak = Math.max(peak, Math.abs(Math.fround(want)));
+      }
+    }
+    expect(wrong).toBe(0);
+    expect(render.peak).toBe(peak);
+    expect(data[0]).toBe(0); // a fade-in starts from silence
+  });
+
+  it('a mono clip in a stereo mix sounds from both sides; a mix of mono clips stays mono', async () => {
+    const both = await preview(mix([clip(stereo, 0, 100, 0), clip(mono, 200, 300, 0)]));
+    expect(both.render.channels).toBe(2);
+    for (let f = 0; f < 100; f++) {
+      const m = signal(200 + f, 0, 16) / 32768;
+      expect(both.data[f * 2]).toBe(Math.fround(s16(f, 0) + m));
+      expect(both.data[f * 2 + 1]).toBe(Math.fround(s16(f, 1) + m));
+    }
+    const alone = await preview(mix([clip(mono, 200, 300, 0)]));
+    expect(alone.render.channels).toBe(1);
+    expect(alone.data.length).toBe(100);
+    expect(alone.data[7]).toBe(Math.fround(signal(207, 0, 16) / 32768));
+  });
+
+  it('a clip at another sample rate is resampled to the nearest frame count and keeps its timing', async () => {
+    // 0.9 s of the 48 kHz source, from 0.1 s: the impulse is 0.4 s into the clip. Placed 0.25 s into a 44.1 kHz mix.
+    const doc = mix([clip(stereo, 0, 100, 0), clip(other, 4800, 48000, 11025)]);
+    const { result, file } = await exportMix(doc, 'wav', 'f32');
+    const report = result.clips[1]!;
+    expect(report).toMatchObject({ sourceSampleRate: 48000, sourceChannels: 1, at: 11025, frames: 39690, title: 'impulse' });
+    expect(Math.abs(report.resampledFrames! - 39690)).toBeLessThanOrEqual(1);
+    expect(result.clips[0]!.resampledFrames).toBeNull();
+    expect(result.frames).toBe(11025 + 39690);
+    expect(result.verification.compared).toMatchObject({ identical: true });
+    const floats = wavData(file).data;
+    let at = 0;
+    let top = 0;
+    // Past the first clip, the highest sample is the impulse.
+    for (let f = 100; f < result.frames; f++) {
+      const v = Math.abs(floats.readFloatLE(f * 8));
+      if (v > top) [top, at] = [v, f];
+    }
+    expect(at).toBe(11025 + 17640); // 0.25 s + 0.4 s at 44.1 kHz
+    expect(top).toBeGreaterThan(0.5);
+    // The same clip in a mix at its own rate is not resampled at all.
+    const own = await preview(mix([clip(other, 4800, 48000, 0)], { sampleRate: 48000 }));
+    expect(own.render).toMatchObject({ sampleRate: 48000, frames: 43200, channels: 1 });
+    expect(own.data[19200]).toBe(Math.fround(32767 / 32768));
+  });
+});
+
+describe('level', () => {
+  const two = () => [clip(loud, 0, 4410, 0), clip(loud, 0, 4410, 0)];
+
+  it('reports samples above full scale, and a float file keeps them', async () => {
+    const { result, file } = await exportMix(mix(two()), 'wav', 'f32');
+    expect(result.peak).toBe(1.5);
+    expect(result.overSamples).toBe(4410 * 2);
+    expect(result.verification.compared).toMatchObject({ identical: true });
+    expect(wavData(file).data.readFloatLE(40)).toBe(1.5);
+  });
+
+  it('an integer file clips them, and the comparison shows by how much', async () => {
+    const { result } = await exportMix(mix(two()), 'flac', '16');
+    expect(result.overSamples).toBe(4410 * 2);
+    expect(result.verification.decodedFrames).toBe(4410);
+    expect(result.verification.compared!.identical).toBe(false);
+    expect(result.verification.compared!.maxAbsDiff).toBeCloseTo(0.5, 3);
+  });
+
+  it('"avoid clipping" lowers the whole mix just enough, and says by how much', async () => {
+    const { result, file } = await exportMix(mix(two(), { avoidClipping: true }), 'wav', '24');
+    expect(result.overSamples).toBe(0);
+    expect(result.peak).toBeCloseTo(PROTECT_PEAK, 6);
+    expect(result.protectionGainDb).toBeCloseTo(20 * Math.log10(PROTECT_PEAK / 1.5), 6);
+    const pcm = await decodeWith(rig, file, 'wav', 'pcm_s24le');
+    expect(pcm.readIntLE(0, 3) / 8388608).toBeCloseTo(PROTECT_PEAK, 5);
+    // It does nothing to a mix that does not reach full scale.
+    const quiet = await preview(mix([clip(loud, 0, 100, 0)], { avoidClipping: true }));
+    expect(quiet.render).toMatchObject({ peak: 0.75, protectionGainDb: 0, overSamples: 0 });
+    expect(quiet.data[5]).toBe(0.75);
+  });
+});
+
+describe('exports of a mix', () => {
+  it('a lossy export has the exact length and is recognisably the mix', async () => {
+    const doc = mix([clip(stereo, 0, RATE, 0, { gainDb: -12 }), clip(mono, 0, RATE, 22050, { gainDb: -12 })]);
+    const { result, file } = await exportMix(doc, 'mp3', '320', 'Två/låtar: mix?');
+    expect(result.filename).toBe('Två låtar mix.mp3');
+    expect(result.frames).toBe(66150);
+    expect(result.verification).toMatchObject({ inputFrames: 66150, expectedFrames: 66150, decodedFrames: 66150, sampleRate: RATE, channels: 2 });
+    expect(result.verification.compared!.identical).toBe(false);
+    expect(result.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(file.length).toBe(result.bytes);
+    const res = await fetch(`${rig.origin}/api/mix/exports/${result.id}?download`, { headers: { range: 'bytes=0-9' } });
+    expect(res.status).toBe(206);
+    expect(res.headers.get('content-type')).toBe('audio/mpeg');
+    expect(res.headers.get('content-disposition')).toContain("filename*=UTF-8''Tv%C3%A5%20l%C3%A5tar%20mix.mp3");
+    expect((await res.arrayBuffer()).byteLength).toBe(10);
+  });
+
+  it('Opus is written at 48 kHz with the length the mix has at that rate', async () => {
+    const { result } = await exportMix(mix([clip(stereo, 0, RATE, 0, { gainDb: -12 })]), 'opus', '128');
+    expect(result.verification).toMatchObject({ sampleRate: 48000, expectedFrames: 48000, decodedFrames: 48000, compared: null });
+  });
+
+  it('refuses what it cannot do, with a reason', async () => {
+    const one = mix([clip(stereo, 0, 100, 0)]);
+    for (const [body, status, text] of [
+      [{ mix: one, format: 'aiff', quality: '16' }, 400, 'Unknown format'],
+      [{ mix: one, format: 'mp3', quality: '999' }, 400, 'Unknown quality'],
+      [{ mix: mix([]), format: 'wav', quality: '16' }, 400, 'The mix is empty'],
+      [{ format: 'wav', quality: '16' }, 400, 'list of clips'],
+    ] as const) {
+      const res = await send('POST', '/api/mix/exports', body);
+      expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([status, expect.stringContaining(text)]);
+    }
+    expect((await fetch(`${rig.origin}/api/mix/exports/000000000000`)).status).toBe(404);
+    expect((await fetch(`${rig.origin}/api/mix/exports/..%2f..%2fmix`)).status).toBe(404);
+  });
+
+  it(`keeps the ${KEPT_MIX_EXPORTS} newest rendered mixes`, async () => {
+    const first = await exportMix(mix([clip(stereo, 0, 64, 0)]), 'wav', '16');
+    for (let i = 0; i < KEPT_MIX_EXPORTS; i++) await exportMix(mix([clip(stereo, i, i + 64, 0)]), 'wav', '16');
+    expect((await fetch(`${rig.origin}/api/mix/exports/${first.result.id}`)).status).toBe(404);
+  });
+});
+
+describe('a mix that does not hold is refused', () => {
+  const cases: [string, () => unknown, number, string][] = [
+    ['an unknown source', () => mix([{ ...clip(stereo, 0, 10, 0), sourceId: '0123456789abcdef' }]), 409, 'not loaded'],
+    ['a range outside the source', () => mix([clip(stereo, 0, RATE * 2 + 1, 0)]), 400, 'must satisfy'],
+    ['an empty range', () => mix([clip(stereo, 10, 10, 0)]), 400, 'must satisfy'],
+    ['a fractional position', () => mix([clip(stereo, 0, 10, 1.5)]), 400, 'whole frame'],
+    ['a negative position', () => mix([clip(stereo, 0, 10, -1)]), 400, 'whole frame'],
+    ['a gain out of range', () => mix([clip(stereo, 0, 10, 0, { gainDb: 30 })]), 400, 'clip gain'],
+    ['a gain that is not a number', () => mix([clip(stereo, 0, 10, 0, { gainDb: 'loud' as never })]), 400, 'clip gain'],
+    ['a negative fade', () => mix([clip(stereo, 0, 10, 0, { fadeOutMs: -1 })]), 400, 'fade'],
+    ['a sample rate none of its sources has', () => mix([clip(stereo, 0, 10, 0)], { sampleRate: 48000 }), 400, 'that of one of its sources (44100 Hz)'],
+    ['two clips with one id', () => mix([{ ...clip(stereo, 0, 10, 0), id: 'same' }, { ...clip(stereo, 0, 10, 0), id: 'same' }]), 400, 'own short id'],
+    ['more clips than a mix holds', () => mix(Array.from({ length: 65 }, () => clip(stereo, 0, 10, 0))), 400, 'at most 64'],
+    ['a mix longer than an hour', () => mix([clip(stereo, 0, 10, RATE * 3600)]), 400, 'at most 60 minutes'],
+    ['a mix gain out of range', () => mix([clip(stereo, 0, 10, 0)], { masterGainDb: -100 }), 400, 'mix gain'],
+    ['something that is not a mix', () => 'mix', 400, 'list of clips'],
+  ];
+  it.each(cases)('%s', async (_name, make, status, text) => {
+    for (const [method, path] of [['PUT', '/api/mix'], ['POST', '/api/mix/preview']] as const) {
+      const res = await send(method, path, make());
+      expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([status, expect.stringContaining(text)]);
+    }
+  });
+
+  it('a mix too long to play here is refused for playing only', async () => {
+    const long = mix([clip(stereo, 0, 10, RATE * 601)]);
+    expect((await send('POST', '/api/mix/preview', long)).status).toBe(413);
+    expect((await send('PUT', '/api/mix', long)).status).toBe(200);
+    await send('PUT', '/api/mix', mix([]));
+  });
+
+  it('a source with more than two channels is refused by name', async () => {
+    const data = Buffer.alloc(100 * 6 * 2);
+    const surround = await upload(rig, 'surround.wav', wavFile(data, RATE, 6, 16));
+    const res = await send('PUT', '/api/mix', mix([clip(surround, 0, 10, 0)]));
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe('“surround” has 6 channels; a mix takes mono and stereo sources.');
+  });
+});
+
+describe('the saved mix', () => {
+  it('is kept, cleaned of unknown fields, and loses the clips of a deleted source', async () => {
+    const extra = await upload(rig, 'extra.wav', impulseWav());
+    const doc = mix([clip(stereo, 0, 100, 0), clip(extra, 0, 480, 50), clip(extra, 480, 960, 500)], { sampleRate: 48000 });
+    const saved = await send('PUT', '/api/mix', { ...doc, surprise: true, clips: doc.clips.map((c) => ({ ...c, colour: 'red' })) });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual(doc);
+    expect(await (await fetch(`${rig.origin}/api/mix`)).json()).toEqual(doc);
+
+    const gone = await fetch(`${rig.origin}/api/sources/${extra.id}`, { method: 'DELETE', headers: { origin: rig.origin } });
+    expect(await gone.json()).toEqual({ ok: true, removedClips: 2 });
+    // The rate came from the deleted source: the mix takes the rate of the clip that is left.
+    expect(await (await fetch(`${rig.origin}/api/mix`)).json()).toEqual({ ...doc, sampleRate: RATE, clips: [doc.clips[0]] });
+    await send('PUT', '/api/mix', mix([]));
+    expect(await (await fetch(`${rig.origin}/api/mix`)).json()).toEqual({ sampleRate: 0, clips: [], masterGainDb: 0, avoidClipping: false });
+  });
+
+  it('cannot be changed or rendered from another site, and only the hosted page may read what was measured', async () => {
+    const doc = mix([clip(stereo, 0, 100, 0)]);
+    for (const origin of ['https://evil.example', 'null']) {
+      expect((await send('PUT', '/api/mix', doc, origin)).status).toBe(403);
+      expect((await send('POST', '/api/mix/preview', doc, origin)).status).toBe(403);
+      expect((await send('POST', '/api/mix/exports', { mix: doc, format: 'wav', quality: '16' }, origin)).status).toBe(403);
+    }
+    const hosted = await send('POST', '/api/mix/preview', doc, HOSTED_PAGE);
+    expect(hosted.status).toBe(200);
+    expect(hosted.headers.get('access-control-allow-origin')).toBe(HOSTED_PAGE);
+    expect(hosted.headers.get('access-control-expose-headers')).toBe('x-needledrop-render');
+    const own = await send('POST', '/api/mix/preview', doc);
+    expect(own.headers.get('access-control-allow-origin')).toBeNull();
+    expect(own.headers.get('access-control-expose-headers')).toBeNull();
+  });
+});
+
+describe('starting again', () => {
+  it('reads the saved mix back, without the clips of a source that is gone, and clears unfinished renders', async () => {
+    const own = await startRig();
+    const dataDir = path.join(own.tmp, 'data');
+    const options = { dataDir, tools: own.tools, limits: { maxSourceSeconds: 600, maxMediaBytes: 1 << 28 }, port: 0, distDir: null, version: 'test' };
+    try {
+      const a = await upload(own, 'a.wav', signalWav(1000, RATE, 2, 16));
+      const b = await upload(own, 'b.wav', signalWav(1000, 48000, 1, 16));
+      const doc: MixDoc = { sampleRate: 48000, clips: [clip(a, 0, 500, 0), clip(b, 0, 500, 100, { gainDb: -3 })], masterGainDb: -1, avoidClipping: true };
+      const put = (origin: string, body: unknown) => fetch(`${origin}/api/mix`, { method: 'PUT', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      expect((await put(own.origin, doc)).status).toBe(200);
+      await own.app.close();
+      await writeFile(path.join(dataDir, 'mixes', 'tmp-0123456789ab.f32'), 'left by a render that was cut short');
+
+      let again = await startApp(options);
+      expect(await (await fetch(`${again.url}/api/mix`)).json()).toEqual(doc);
+      expect(await readdir(path.join(dataDir, 'mixes'))).toEqual([]);
+      await again.close();
+
+      // The source that gave the mix its rate disappears while the server is not running.
+      await rm(path.join(dataDir, 'sources', b.id), { recursive: true });
+      again = await startApp(options);
+      expect(await (await fetch(`${again.url}/api/mix`)).json()).toEqual({ ...doc, sampleRate: RATE, clips: [doc.clips[0]] });
+      await again.close();
+    } finally {
+      await rm(own.tmp, { recursive: true, force: true });
+    }
+  });
+});

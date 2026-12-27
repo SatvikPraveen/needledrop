@@ -1,0 +1,81 @@
+name: CI
+
+# One job on a Linux runner. This repository is private, so Actions minutes
+# come out of the account's monthly allowance: Linux counts once, macOS ten
+# times, so no macOS or Windows runner is used, and a new push cancels the
+# run it replaces.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: typecheck, unit, integration (ffmpeg + yt-dlp), e2e (chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEEDLEDROP_BROWSER: chromium
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      # The integration tests run the real tools. The link test serves its file
+      # from a local test server, so nothing is downloaded from any site.
+      - name: Install ffmpeg and yt-dlp
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          pipx install yt-dlp
+          ffmpeg -version | head -1
+          yt-dlp --version
+
+      - run: npm ci
+
+      - run: npm run typecheck
+
+      - name: Unit and integration tests
+        run: npm test
+
+      - name: Read Playwright version
+        id: pw
+        run: echo "version=$(node -e "console.log(require('./package-lock.json').packages['node_modules/playwright'].version)")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browser
+        id: pw-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-chromium-${{ steps.pw.outputs.version }}
+
+      - name: Install Playwright chromium (cache miss)
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: Install Playwright OS dependencies (cache hit)
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+
+      - name: End-to-end tests (built page, real server)
+        run: npm run test:e2e
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: test-results
+          retention-days: 7
+          if-no-files-found: ignore

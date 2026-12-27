@@ -13,7 +13,8 @@ Cuts a sample out of a song, exact to one audio sample. Runs on the user's own m
 - No runtime dependencies in `package.json`. ffmpeg, ffprobe and yt-dlp are found on the machine.
 - Vite + TypeScript + vanilla DOM. No UI framework. Server code must run under Node's type stripping (erasable syntax only).
 - Tests must pass before any commit: `npm test` and `npm run test:e2e`.
-- No GitHub Actions workflow: Actions minutes on a private repository are metered.
+- GitHub Actions runs the tests on a Linux runner only (`.github/workflows/ci.yml`). Minutes on a private
+  repository come out of the monthly allowance: no macOS or Windows runners, no scheduled runs, no matrix.
 
 ## Wording
 Say "exact to one sample" for the cut. For a typed time say it is rounded to the nearest sample

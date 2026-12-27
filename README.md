@@ -157,6 +157,9 @@ sources bit for bit; fades; the timeline of lossy sources; a late-starting sound
 view at odd byte ranges; the waveform index against the samples; loading through yt-dlp from a
 local test server; and the Host, Origin and input checks.
 
+CI (`.github/workflows/ci.yml`) runs the same three suites on every push to `main` and every pull
+request, on one Linux runner with the distribution's ffmpeg, yt-dlp and Playwright's Chromium.
+
 ## Development
 
 ```sh

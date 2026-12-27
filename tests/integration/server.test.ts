@@ -5,9 +5,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SourceInfo } from '../../shared/protocol.ts';
 import { pcm, signal, signalWav, startRig, upload, waitReady, type Rig } from './helpers.ts';
 
+/** Stands for the copy of the page on GitHub Pages. */
+const HOSTED_PAGE = 'https://pages.example';
+
 let rig: Rig;
 beforeAll(async () => {
-  rig = await startRig();
+  rig = await startRig([HOSTED_PAGE]);
 });
 afterAll(async () => {
   await rig.close();
@@ -52,6 +55,35 @@ describe('requests from other sites are refused', () => {
     expect(res.headers.get('access-control-allow-origin')).toBeNull();
     expect(res.headers.get('content-security-policy')).toContain("default-src 'none'");
     expect(res.headers.get('content-security-policy')).toContain("connect-src 'self'");
+  });
+});
+
+describe('the hosted copy of the page', () => {
+  const host = () => new URL(rig.origin).host;
+
+  it('is granted CORS by exact origin, and nobody else is', async () => {
+    const ok = await fetch(`${rig.origin}/api/health`, { headers: { origin: HOSTED_PAGE } });
+    expect(ok.headers.get('access-control-allow-origin')).toBe(HOSTED_PAGE);
+    expect(ok.headers.get('vary')).toBe('Origin');
+    expect(ok.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+    for (const origin of ['https://pages.example.evil.example', 'http://pages.example', 'https://pages.example:8443', 'null']) {
+      const res = await fetch(`${rig.origin}/api/health`, { headers: { origin } });
+      expect([origin, res.headers.get('access-control-allow-origin')]).toEqual([origin, null]);
+      expect(res.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    }
+  });
+
+  it('gets its preflight answered, including the loopback permission', async () => {
+    const res = await raw('OPTIONS', '/api/sources', { host: host(), origin: HOSTED_PAGE, 'access-control-request-method': 'POST', 'access-control-request-private-network': 'true' });
+    expect(res.status).toBe(204);
+    const other = await raw('OPTIONS', '/api/sources', { host: host(), origin: 'https://evil.example', 'access-control-request-method': 'POST' });
+    expect(other.status).toBe(403);
+  });
+
+  it('may make changes; the Host check still applies to it', async () => {
+    const bad = await raw('POST', '/api/sources', { host: host(), origin: HOSTED_PAGE }, JSON.stringify({ url: 'not a link' }));
+    expect(bad.status).toBe(400); // past the Origin check, refused for its content
+    expect((await raw('GET', '/api/health', { host: 'pages.example', origin: HOSTED_PAGE })).status).toBe(403);
   });
 });
 

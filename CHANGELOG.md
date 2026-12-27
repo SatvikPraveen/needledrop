@@ -14,4 +14,6 @@ First version.
 - Loaded sources are kept on disk and can be reopened or deleted.
 - GitHub Actions workflow: typecheck, unit, integration and browser tests on one Linux runner, with ffmpeg 9.1.
 - A note on the page when ffmpeg is older than 9: CI showed ffmpeg 8.0.1 leaves encoder padding on the end of AAC and WebM audio.
+- The interface is published on GitHub Pages. It calls the server on the visitor's own machine, waits for it when it is
+  not running, and is the only other origin the server grants access to.
 - Local server on 127.0.0.1 with Host and Origin checks and a strict Content-Security-Policy.

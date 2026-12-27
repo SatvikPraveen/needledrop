@@ -1,5 +1,5 @@
 /** The page: load a source, choose a range, export it. */
-import { api, ApiError } from '../api.ts';
+import { api, API_BASE, ApiError, HOSTED, Unreachable } from '../api.ts';
 import { Player } from '../player.ts';
 import { COOKIE_BROWSERS, FORMATS, FORMAT_IDS, MAX_PREVIEW_SECONDS, type CookieBrowser, type ExportResult, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
 import { formatTime, formatTimeForName, parseTime, usToFrame } from '../../shared/time.ts';
@@ -200,7 +200,7 @@ export async function mount(root: HTMLElement): Promise<void> {
     h(
       'header',
       { class: 'masthead' },
-      h('img', { class: 'mark', src: '/favicon.svg', alt: '', width: 44, height: 44 }),
+      h('img', { class: 'mark', src: `${import.meta.env.BASE_URL}favicon.svg`, alt: '', width: 44, height: 44 }),
       h('div', {}, h('h1', {}, 'Needledrop'), h('p', { class: 'tagline' }, 'Cut a sample out of a song, exact to one audio sample.')),
     ),
     sourcePanel,
@@ -663,9 +663,39 @@ export async function mount(root: HTMLElement): Promise<void> {
         `${formatTime(r.start, sr)} to ${formatTime(r.end, sr)} · ${((r.end - r.start) / sr).toFixed(6)} s · ${FORMATS[r.format].label} ${FORMATS[r.format].qualities.find((q) => q.id === r.quality)?.label ?? ''} · ${bytes(r.bytes)}${fades ? ` · ${fades}` : ''}`,
       ),
       h('p', { class: 'verdict' }, verdict.text),
-      h('audio', { controls: true, preload: 'metadata', src: api.exportUrl(id, r.id) }),
-      h('div', { class: 'row' }, h('a', { class: 'button primary', href: api.exportUrl(id, r.id, true), download: r.filename }, 'Download'), h('details', {}, h('summary', {}, 'SHA-256'), h('code', {}, r.sha256))),
+      h('audio', { controls: true, preload: 'metadata', crossorigin: HOSTED && 'anonymous', src: api.exportUrl(id, r.id) }),
+      h(
+        'div',
+        { class: 'row' },
+        h(
+          'a',
+          {
+            class: 'button primary',
+            href: api.exportUrl(id, r.id, true),
+            download: r.filename,
+            // Saved from the fetched bytes, so the file name holds from any origin
+            // (a browser ignores `download` on a link to another origin).
+            onclick: (ev: Event) => {
+              ev.preventDefault();
+              void save(id, r);
+            },
+          },
+          'Download',
+        ), h('details', {}, h('summary', {}, 'SHA-256'), h('code', {}, r.sha256))),
     );
+  }
+
+  async function save(id: string, r: ExportResult): Promise<void> {
+    try {
+      const url = URL.createObjectURL(await api.exportBlob(id, r.id));
+      const a = h('a', { href: url, download: r.filename, hidden: true });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err) {
+      say(exportStatus, message(err), 'error');
+    }
   }
 
   // ---- files, keys ----
@@ -734,16 +764,53 @@ export async function mount(root: HTMLElement): Promise<void> {
   });
 
   // ---- start ----
-  try {
-    const health = await api.health();
-    footer.textContent = `Needledrop ${health.version} · ffmpeg ${health.ffmpeg} · yt-dlp ${health.ytdlp ?? 'not installed'} · sources up to ${Math.round(health.maxSourceSeconds / 60)} minutes · decoded audio is kept in ${health.dataDir}`;
-    if (health.ffmpegNote) say(sourceStatus, health.ffmpegNote);
-    if (!health.ytdlp) {
+  /**
+   * Reach the server. The hosted page is only the interface: when the server on
+   * this computer is not running it says how to start it, and keeps trying.
+   */
+  for (;;) {
+    try {
+      const health = await api.health();
+      footer.textContent = `Needledrop ${health.version} · ffmpeg ${health.ffmpeg} · yt-dlp ${health.ytdlp ?? 'not installed'} · sources up to ${Math.round(health.maxSourceSeconds / 60)} minutes · decoded audio is kept in ${health.dataDir}${HOSTED ? ` · this page is the interface only; the work is done by the server at ${API_BASE}` : ''}`;
+      say(sourceStatus, health.ffmpegNote ?? '');
+      setBusy(false);
+      if (!health.ytdlp) {
+        setBusy(true);
+        say(sourceStatus, 'yt-dlp is not installed, so links cannot be loaded; files can. Install it with “brew install yt-dlp” and restart Needledrop.', 'error');
+      }
+      break;
+    } catch (err) {
+      if (!HOSTED || !(err instanceof Unreachable)) {
+        say(sourceStatus, message(err), 'error');
+        break;
+      }
       setBusy(true);
-      say(sourceStatus, 'yt-dlp is not installed, so links cannot be loaded; files can. Install it with “brew install yt-dlp” and restart Needledrop.', 'error');
+      sourceStatus.className = 'status info waiting';
+      clear(sourceStatus);
+      append(
+        sourceStatus,
+        h('strong', {}, 'Waiting for the Needledrop server on this computer.'),
+        h(
+          'p',
+          {},
+          'This page is only the interface. Downloading, decoding and cutting are done by a small server that runs on your own machine, and it is not answering at ',
+          h('code', {}, API_BASE),
+          '. Start it with ',
+          h('code', {}, 'npm start'),
+          ' in the needledrop folder (',
+          h('a', { href: 'https://github.com/SatvikPraveen/needledrop#run-it', rel: 'noreferrer' }, 'how to set it up'),
+          '); this page connects by itself when it is up.',
+        ),
+        h(
+          'p',
+          {},
+          'If the server is running and this message stays: your browser may be asking whether this page may connect to apps on this device (allow it), or it may not let a web page reach a local server at all (Safari does not). In that case open ',
+          h('a', { href: API_BASE }, API_BASE),
+          ' instead, which is the same page served by the server.',
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 3000));
     }
-  } catch (err) {
-    say(sourceStatus, message(err), 'error');
   }
   await refreshRecent();
 }

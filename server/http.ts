@@ -6,7 +6,8 @@
  *   - the Host header must name this server (blocks DNS rebinding);
  *   - a request that changes anything must carry this server's own Origin
  *     (blocks cross-site form posts and fetches).
- * No CORS header is ever sent, so other origins cannot read responses.
+ * CORS is granted only to the origins listed in `extraOrigins` (the hosted copy
+ * of the page), by exact match; any other origin cannot read responses.
  */
 import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
@@ -28,7 +29,11 @@ export interface AppOptions {
   port: number;
   /** The built page; null serves the API only. */
   distDir: string | null;
-  /** Extra origins allowed to call the API (the Vite dev server). */
+  /**
+   * Other origins whose pages may use the API: the Vite dev server, and the copy
+   * of the page on GitHub Pages. Each is granted CORS by exact match; no other
+   * origin ever is.
+   */
   extraOrigins?: readonly string[];
   version: string;
 }
@@ -120,6 +125,7 @@ export async function startApp(opts: AppOptions): Promise<App> {
   await store.load();
   let hosts = new Set<string>();
   let origins = new Set<string>();
+  const granted = new Set(opts.extraOrigins ?? []);
 
   const api = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> => {
     const method = req.method ?? 'GET';
@@ -300,6 +306,24 @@ export async function startApp(opts: AppOptions): Promise<App> {
       try {
         if (!hosts.has(req.headers.host ?? '')) throw new UserError('This server answers only to its own address.', 403);
         const method = req.method ?? 'GET';
+        const origin = req.headers.origin ?? '';
+        if (granted.has(origin)) {
+          res.setHeader('access-control-allow-origin', origin);
+          res.setHeader('vary', 'Origin');
+          // The hosted page plays audio from this server: allow it to be embedded there.
+          res.setHeader('cross-origin-resource-policy', 'cross-origin');
+          if (method === 'OPTIONS') {
+            res.writeHead(204, {
+              'access-control-allow-methods': 'GET, HEAD, POST, PUT, DELETE',
+              'access-control-allow-headers': 'content-type, range',
+              // A public page reaching a loopback address: browsers that preflight this ask for it by name.
+              'access-control-allow-private-network': 'true',
+              'access-control-max-age': '600',
+            });
+            res.end();
+            return;
+          }
+        }
         if (method !== 'GET' && method !== 'HEAD' && !origins.has(req.headers.origin ?? '')) {
           throw new UserError('Requests that change something must come from the Needledrop page.', 403);
         }

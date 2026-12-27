@@ -7,6 +7,8 @@
       server (server/http.ts): the page may load scripts, styles and media from
       this server only, and may connect to this server only. There are no
       remote assets, fonts, analytics or third-party requests.
+      The copy built for GitHub Pages carries its policy in a meta tag instead
+      (vite.config.ts): it may connect to http://127.0.0.1:4317 and nowhere else.
     -->
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="referrer" content="no-referrer" />

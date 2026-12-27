@@ -1,21 +1,14 @@
 name: CI
 
-# One job on a Linux runner. This repository is private, so Actions minutes
-# come out of the account's monthly allowance: Linux counts once, macOS ten
-# times, so no macOS or Windows runner is used, and a new push cancels the
-# run it replaces.
+# One job on a Linux runner. Runs for pull requests, and is called by
+# pages.yml for every push to main, where a failure blocks the deployment.
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   test:

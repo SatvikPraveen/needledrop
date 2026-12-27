@@ -22,11 +22,22 @@ export default defineConfig({
   // so a test never measures the waveform while it is still moving.
   use: { baseURL: 'http://127.0.0.1:4318', trace: 'retain-on-failure', contextOptions: { reducedMotion: 'reduce' } },
   projects: [{ name: pick, use: browser }],
-  webServer: {
-    command: 'npm run build && node server/main.ts --port 4318',
-    url: 'http://127.0.0.1:4318/api/health',
-    env: { NEEDLEDROP_DATA: '.data/e2e' },
-    reuseExistingServer: false,
-    timeout: 120_000,
-  },
+  webServer: [
+    {
+      command: 'npm run build && node server/main.ts --port 4318',
+      url: 'http://127.0.0.1:4318/api/health',
+      // The hosted copy of the page is served from port 4319 below, standing in for GitHub Pages.
+      env: { NEEDLEDROP_DATA: '.data/e2e', NEEDLEDROP_PAGE_ORIGIN: 'http://127.0.0.1:4319' },
+      reuseExistingServer: false,
+      timeout: 120_000,
+    },
+    {
+      // The GitHub Pages build, pointed at the test server, under the same /needledrop/ path.
+      command: 'npx vite build --outDir .data/pages-e2e --emptyOutDir && node scripts/serve-static.mjs .data/pages-e2e 4319 /needledrop/',
+      url: 'http://127.0.0.1:4319/needledrop/',
+      env: { VITE_API_BASE: 'http://127.0.0.1:4318', NEEDLEDROP_BASE: '/needledrop/' },
+      reuseExistingServer: false,
+      timeout: 120_000,
+    },
+  ],
 });

@@ -3,17 +3,23 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Cut a sample out of a song, exact to one audio sample. Runs on your own machine.",
+  "description": "Cut a sample out of a song, exact to one audio sample. The work runs on your own machine.",
   "scripts": {
     "start": "npm run build && node server/main.ts --open",
     "serve": "node server/main.ts",
     "dev": "node scripts/dev.mjs",
     "build": "npm run typecheck && vite build",
+    "build:pages": "npm run typecheck && VITE_API_BASE=http://127.0.0.1:4317 NEEDLEDROP_BASE=/needledrop/ vite build --outDir dist-pages",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",
     "test:e2e": "playwright test"
+  },
+  "homepage": "https://satvikpraveen.github.io/needledrop/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SatvikPraveen/needledrop.git"
   },
   "engines": {
     "node": ">=22.18"

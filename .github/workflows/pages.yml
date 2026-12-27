@@ -1,0 +1,57 @@
+name: Deploy to GitHub Pages
+
+# Publishes the interface only. The page on GitHub Pages holds no audio code
+# that can run alone: it calls the Needledrop server on the visitor's own
+# machine (http://127.0.0.1:4317) and says how to start it when it is not there.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deployment at a time; a newer push waits for the current one to finish.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  # The full suite from ci.yml, which includes the browser tests of this very
+  # build served from another origin. A failing test blocks the deployment.
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: build and deploy dist-pages/
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # typecheck + `vite build` with base /needledrop/ and VITE_API_BASE=http://127.0.0.1:4317
+      - run: npm run build:pages
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist-pages
+
+      - id: deployment
+        uses: actions/deploy-pages@v5

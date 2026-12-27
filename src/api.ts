@@ -1,7 +1,23 @@
-/** Calls to the local server. Every request goes to this page's own origin. */
+/**
+ * Calls to the Needledrop server.
+ *
+ * Served by the server itself, the page calls its own origin (API_BASE is '').
+ * The copy on GitHub Pages is built with VITE_API_BASE=http://127.0.0.1:4317: it
+ * is only the interface, and calls the server running on the visitor's own machine.
+ */
 import type { CookieBrowser, ExportRequest, ExportResult, Health, SourceInfo } from '../shared/protocol.ts';
 
+export const API_BASE: string = (import.meta.env['VITE_API_BASE'] as string | undefined) ?? '';
+/** True for the copy served from somewhere other than the server (GitHub Pages). */
+export const HOSTED = API_BASE !== '';
+
 export class ApiError extends Error {}
+/** The server did not answer at all. */
+export class Unreachable extends ApiError {}
+
+const UNREACHABLE = HOSTED
+  ? `The Needledrop server on this computer is not answering at ${API_BASE}.`
+  : 'The Needledrop server is not answering. Is it still running in the terminal?';
 
 async function fail(res: Response): Promise<never> {
   let message = `The server answered ${res.status}.`;
@@ -17,10 +33,10 @@ async function fail(res: Response): Promise<never> {
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(path, init);
+    res = await fetch(API_BASE + path, init);
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') throw err;
-    throw new ApiError('The Needledrop server is not answering. Is it still running in the terminal?');
+    throw new Unreachable(UNREACHABLE);
   }
   if (!res.ok) return fail(res);
   return (await res.json()) as T;
@@ -29,10 +45,10 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 async function floats(path: string, signal?: AbortSignal): Promise<Float32Array> {
   let res: Response;
   try {
-    res = await fetch(path, signal ? { signal } : undefined);
+    res = await fetch(API_BASE + path, signal ? { signal } : undefined);
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') throw err;
-    throw new ApiError('The Needledrop server is not answering. Is it still running in the terminal?');
+    throw new Unreachable(UNREACHABLE);
   }
   if (!res.ok) return fail(res);
   return new Float32Array(await res.arrayBuffer());
@@ -52,7 +68,18 @@ export const api = {
     floats(`/api/sources/${id}/peaks?start=${start}&end=${end}&buckets=${buckets}`, signal),
   /** Frames [start, end) as interleaved floats. */
   pcm: (id: string, start: number, end: number, signal?: AbortSignal) => floats(`/api/sources/${id}/pcm?start=${start}&end=${end}`, signal),
-  audioUrl: (id: string) => `/api/sources/${id}/audio.wav`,
+  audioUrl: (id: string) => `${API_BASE}/api/sources/${id}/audio.wav`,
   export: (id: string, req: ExportRequest) => call<ExportResult>(`/api/sources/${id}/exports`, post(req)),
-  exportUrl: (id: string, exportId: string, download = false) => `/api/sources/${id}/exports/${exportId}${download ? '?download' : ''}`,
+  exportUrl: (id: string, exportId: string, download = false) => `${API_BASE}/api/sources/${id}/exports/${exportId}${download ? '?download' : ''}`,
+  /** The bytes of an exported file. */
+  exportBlob: async (id: string, exportId: string): Promise<Blob> => {
+    let res: Response;
+    try {
+      res = await fetch(`${API_BASE}/api/sources/${id}/exports/${exportId}`);
+    } catch {
+      throw new Unreachable(UNREACHABLE);
+    }
+    if (!res.ok) return fail(res);
+    return res.blob();
+  },
 };

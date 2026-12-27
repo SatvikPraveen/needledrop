@@ -2,8 +2,13 @@
 
 Cut a sample out of a song, exact to one audio sample.
 
+[![Deploy](https://github.com/SatvikPraveen/needledrop/actions/workflows/pages.yml/badge.svg)](https://github.com/SatvikPraveen/needledrop/actions/workflows/pages.yml)
+
 Paste a YouTube link (or any link yt-dlp can read, or drop a file), mark a range such as
-3:10.000 to 3:30.000, and export exactly that range. Private project, for personal use.
+3:10.000 to 3:30.000, and export exactly that range. A personal tool.
+
+Interface: **https://satvikpraveen.github.io/needledrop/** (it needs the Needledrop server
+running on your own machine; see [The hosted page](#the-hosted-page)).
 
 <p align="center">
   <picture>
@@ -15,18 +20,20 @@ Paste a YouTube link (or any link yt-dlp can read, or drop a file), mark a range
 ## Run it
 
 ```sh
-cd ~/dev/needledrop
+git clone https://github.com/SatvikPraveen/needledrop.git
+cd needledrop
+npm install
 npm start
 ```
 
-This builds the page, starts the local server and opens **http://127.0.0.1:4317** in your browser.
-Ctrl+C in the terminal stops it. While it runs, that address is the app.
+`npm start` builds the page, starts the local server and opens **http://127.0.0.1:4317** in your
+browser. Ctrl+C in the terminal stops it. While it runs, that address is the app, and so is the
+hosted page.
 
 Needs Node 22.18 or later, and on the machine: `ffmpeg` 9 or later (with `ffprobe`) and, for links, `yt-dlp`.
 
 ```sh
 brew install ffmpeg yt-dlp
-npm install        # once, after cloning
 ```
 
 The ffmpeg version matters. The accuracy tests pass with ffmpeg 9.1. With ffmpeg 8.0.1 they fail:
@@ -36,9 +43,24 @@ frames; starts are unaffected). Needledrop says so on its page when it finds an 
 `yt-dlp` has to keep up with the sites it reads. If a link that used to load stops loading,
 `brew upgrade yt-dlp` is the first thing to try.
 
-There is no hosted version, by design: a GitHub Pages site is public even when its repository is
-private, and a page in a browser cannot fetch audio from YouTube at all. The page is served by
-your own machine, to your own machine.
+## The hosted page
+
+https://satvikpraveen.github.io/needledrop/ is the same interface, published by GitHub Pages. It
+is the interface only. A page in a browser cannot fetch audio from YouTube, and GitHub Pages runs
+no programs, so the page calls the Needledrop server on your own machine at
+`http://127.0.0.1:4317`. With the server running it works exactly like the local address; without
+it, it says how to start the server and connects by itself once the server is up. No audio and no
+link ever passes through GitHub.
+
+- Chrome may ask once whether the page may connect to apps on this device. Allow it.
+- Safari does not let a web page reach a local server. Use Chrome or Firefox there, or the local address.
+- The server must be on its default port, 4317.
+
+For this to work the server grants cross-origin access to exactly one origin, the one in
+`package.json`'s `homepage` (`https://satvikpraveen.github.io`), which means any page on that
+origin may use the server while it runs. If you run a copy of this project, that origin is mine,
+not yours: start the server with `NEEDLEDROP_PAGE_ORIGIN=none` (no hosted page may use it), or
+set it to the origin of your own deployment.
 
 ## Use it
 
@@ -125,10 +147,12 @@ protected by DRM cannot be loaded. Live streams are not loaded.
 ## What talks to what
 
 - The page talks only to `127.0.0.1:4317`. Its Content-Security-Policy (`default-src 'none'`,
-  `connect-src 'self'`) makes the browser refuse anything else. No analytics, no remote fonts or scripts.
+  `connect-src` limited to that server) makes the browser refuse anything else, in the local page
+  and in the hosted one. No analytics, no remote fonts or scripts.
 - The server listens on 127.0.0.1 only. It refuses requests whose `Host` is not its own address
-  (DNS rebinding) and changes whose `Origin` is not its own page (other web sites posting to a
-  local port), and sends no CORS headers.
+  (DNS rebinding) and changes whose `Origin` is not its own page or the hosted page (other web
+  sites posting to a local port). It grants CORS to the hosted page's origin by exact match and to
+  no other.
 - Only `yt-dlp` contacts the outside, and only the site of the link you gave it.
 - Programs are started without a shell; a link is passed after `--`, so it is never read as an option.
 - Decoded audio is kept in `~/Library/Caches/needledrop` (`NEEDLEDROP_DATA` changes that) until
@@ -161,14 +185,20 @@ sources bit for bit; fades; the timeline of lossy sources; a late-starting sound
 view at odd byte ranges; the waveform index against the samples; loading through yt-dlp from a
 local test server; and the Host, Origin and input checks.
 
-CI (`.github/workflows/ci.yml`) runs the same three suites on every push to `main` and every pull
-request, on one Linux runner with ffmpeg 9.1, yt-dlp and Playwright's Chromium.
+The browser tests also build the GitHub Pages copy, serve it from a second origin under
+`/needledrop/`, and run the whole flow across origins, including the state where the server is
+not running yet.
+
+GitHub Actions runs the same suites on one Linux runner with ffmpeg 9.1, yt-dlp and Playwright's
+Chromium: for every pull request (`ci.yml`), and for every push to `main` before the page is
+deployed (`pages.yml`).
 
 ## Development
 
 ```sh
 npm run dev         # API server on 4317 + Vite dev server with hot reload on http://localhost:5173
 npm run typecheck
+npm run build:pages # the GitHub Pages copy, into dist-pages/
 ```
 
 ## Use

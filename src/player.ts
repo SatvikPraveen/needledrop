@@ -8,7 +8,7 @@
  *     the first selected sample and stops after the last one, so what is heard
  *     is what will be exported; a loop repeats without a gap.
  */
-import { api } from './api.ts';
+import { api, HOSTED } from './api.ts';
 
 export type PlayMode = 'idle' | 'track' | 'clip';
 
@@ -33,6 +33,8 @@ export class Player {
 
   constructor() {
     this.audio.preload = 'auto';
+    // From the hosted page the audio is another origin's: ask for it with CORS, which the server grants to that page only.
+    if (HOSTED) this.audio.crossOrigin = 'anonymous';
     this.audio.addEventListener('ended', () => this.setMode('idle'));
     this.audio.addEventListener('pause', () => {
       if (this.mode === 'track') this.setMode('idle');

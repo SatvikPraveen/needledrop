@@ -570,3 +570,18 @@ footer {
     flex-basis: 100%;
   }
 }
+
+/* ---- hosted page waiting for the local server ---- */
+
+.status.waiting {
+  display: block;
+}
+
+.status.waiting p {
+  margin: 6px 0 0;
+}
+
+.status code {
+  font-family: var(--mono);
+  font-size: 13px;
+}

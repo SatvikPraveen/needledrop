@@ -87,7 +87,8 @@ export const api = {
   exportBlob: (id: string, exportId: string) => blob(`/api/sources/${id}/exports/${exportId}`),
 
   mix: () => call<MixDoc>('/api/mix'),
-  saveMix: (doc: MixDoc) => call<MixDoc>('/api/mix', { ...post(doc), method: 'PUT' }),
+  /** `keepalive`: a change made just before the page is closed or reloaded is still delivered. */
+  saveMix: (doc: MixDoc) => call<MixDoc>('/api/mix', { ...post(doc), method: 'PUT', keepalive: true }),
   /** The mix as it would be exported: interleaved floats, and what rendering it measured. */
   previewMix: async (doc: MixDoc, signal: AbortSignal): Promise<{ data: Float32Array; render: MixRender }> => {
     let res: Response;

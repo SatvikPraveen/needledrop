@@ -126,7 +126,9 @@ test('clips are placed by typed time, by keys, after one another and as a crossf
   await expect(mixPanel(page).locator('.clip')).toHaveCount(3);
   await expect(page.getByLabel('Clip 3 starts at')).toHaveValue('0:01.000');
   await page.getByLabel('Clip 3 starts at').fill('0');
+  const saved = page.waitForResponse((r) => r.url().endsWith('/api/mix') && r.request().method() === 'PUT');
   await page.getByLabel('Clip 3 starts at').press('Enter');
+  expect((await saved).status()).toBe(200);
   await expect(page.getByLabel('Clip 2 starts at')).toHaveValue('0:00.000');
   await expect(page.getByLabel('Clip 3 starts at')).toHaveValue('0:00.500');
 
@@ -169,7 +171,7 @@ test('the mix plays as rendered, a clip drags along the timeline, and clipping i
   const canvas = mixPanel(page).locator('canvas.timeline');
   await canvas.scrollIntoViewIfNeeded();
   const box = (await canvas.boundingBox())!;
-  const y = box.y + 22 + 46 + 23;
+  const y = box.y + 22 + 58 + 29;
   await page.mouse.move(box.x + box.width * 0.7, y);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width * 0.45, y, { steps: 6 });

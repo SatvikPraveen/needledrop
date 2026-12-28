@@ -1,7 +1,7 @@
 /** The mix panel: clips on a timeline, placed by frame, played and exported as the server renders them. */
 import { api, ApiError, HOSTED } from '../api.ts';
 import { MixPlayer } from '../mixplayer.ts';
-import { clipFrames, dbToGain, EMPTY_MIX, fitFades, GAIN_MAX_DB, GAIN_MIN_DB, MAX_FADE_MS, MAX_MIX_CLIPS, rescaleFrame, type MixClip, type MixDoc, type MixExportResult } from '../../shared/mix.ts';
+import { clipFrames, dbToGain, EMPTY_MIX, fitFades, GAIN_MAX_DB, GAIN_MIN_DB, MAX_FADE_MS, MAX_MIX_CLIPS, PAN_MAX, rescaleFrame, type MixClip, type MixDoc, type MixExportResult } from '../../shared/mix.ts';
 import { FORMATS, FORMAT_IDS, MAX_PREVIEW_SECONDS, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
 import { formatTime, msToFrames, parseTime, usToFrame } from '../../shared/time.ts';
 import { append, bytes, channelsLabel, clear, count, h, saveBlob } from './dom.ts';
@@ -31,6 +31,10 @@ export function mountMix(o: MixOptions): MixPanel {
   let playhead = 0;
   let nameEdited = false;
   let saving: Promise<void> = Promise.resolve();
+  /** The mix as last committed, and the states before and after it, as JSON. Kept for this visit only. */
+  let committed = JSON.stringify(doc);
+  const undone: string[] = [];
+  const redone: string[] = [];
   const player = new MixPlayer();
 
   const empty = h('p', { class: 'hint' }, 'Nothing in the mix yet. Select a range in a source above and press “Add selection to mix”; do it again, from the same source or another, and the clips can be placed, overlapped and crossfaded here.');
@@ -91,7 +95,18 @@ export function mountMix(o: MixOptions): MixPanel {
     ),
     results,
   );
-  const panel = h('section', { class: 'panel mix', 'aria-labelledby': 'mix-h' }, h('h2', { id: 'mix-h' }, 'Mix'), empty, body);
+  const undoButton = h('button', { type: 'button', class: 'small', disabled: true, title: 'Take back the last change to the mix (Ctrl+Z or ⌘Z)', onclick: () => step(undone, redone, 'Undone') }, 'Undo');
+  const redoButton = h('button', { type: 'button', class: 'small', disabled: true, title: 'Make the change again (Ctrl+Shift+Z or ⇧⌘Z)', onclick: () => step(redone, undone, 'Redone') }, 'Redo');
+  const panel = h('section', { class: 'panel mix', 'aria-labelledby': 'mix-h' }, h('div', { class: 'mix-head' }, h('h2', { id: 'mix-h' }, 'Mix'), undoButton, redoButton), empty, body);
+  panel.addEventListener('keydown', (ev) => {
+    if (ev.key.toLowerCase() !== 'z' || !(ev.metaKey || ev.ctrlKey) || ev.altKey) return;
+    // A field being typed in keeps its own undo.
+    const t = ev.target;
+    if (t instanceof HTMLInputElement && t.type !== 'checkbox') return;
+    ev.preventDefault();
+    if (ev.shiftKey) step(redone, undone, 'Redone');
+    else step(undone, redone, 'Undone');
+  });
 
   const say = (el: HTMLElement, text: string, kind: 'info' | 'error' = 'info') => {
     el.className = `status ${kind}`;
@@ -133,13 +148,13 @@ export function mountMix(o: MixOptions): MixPanel {
     const clips: TimelineClip[] = doc.clips.map((c) => {
       const frames = framesOf(c);
       const fades = fitFades(frames, msToFrames(c.fadeInMs, rate()), msToFrames(c.fadeOutMs, rate()));
-      return { id: c.id, sourceId: c.sourceId, start: c.start, end: c.end, at: c.at, frames, label: sourceOf(c).title, gain: dbToGain(c.gainDb), fadeIn: fades.fadeIn, fadeOut: fades.fadeOut };
+      return { id: c.id, sourceId: c.sourceId, start: c.start, end: c.end, at: c.at, frames, label: c.reverse ? `${sourceOf(c).title} (reversed)` : sourceOf(c).title, gain: dbToGain(c.gainDb), fadeIn: fades.fadeIn, fadeOut: fades.fadeOut, reverse: c.reverse };
     });
     timeline.set(rate(), clips, picked);
   }
 
   function showFacts(): void {
-    const channels = doc.clips.some((c) => sourceOf(c).media!.channels === 2) ? 2 : 1;
+    const channels = doc.clips.some((c) => sourceOf(c).media!.channels === 2 || c.pan !== 0) ? 2 : 1;
     const n = doc.clips.length;
     facts.textContent = `${n} ${n === 1 ? 'clip' : 'clips'} · ${count(rate())} Hz, ${channelsLabel(channels)} · ${time(total())} (${count(total())} frames)`;
   }
@@ -255,6 +270,13 @@ export function mountMix(o: MixOptions): MixPanel {
       return input;
     };
     const field = (text: string, input: HTMLElement) => h('label', { class: 'clip-field' }, h('span', {}, text), input);
+    const reverseBox = h('input', { type: 'checkbox', id: `mix-reverse-${c.id}`, 'aria-label': `Play clip ${n} backwards`, checked: c.reverse });
+    reverseBox.addEventListener('change', () => {
+      c.reverse = reverseBox.checked;
+      say(status, '');
+      commit();
+    });
+    const shape = `${c.reverse ? ' · played backwards' : ''}${c.pan !== 0 ? ` · panned ${Math.abs(c.pan)}% ${c.pan < 0 ? 'left' : 'right'}` : ''}`;
 
     const li = h(
       'li',
@@ -263,7 +285,7 @@ export function mountMix(o: MixOptions): MixPanel {
         'div',
         { class: 'clip-head' },
         h('span', { class: 'name' }, src.title),
-        h('span', { class: 'meta' }, `${formatTime(c.start, sr)} to ${formatTime(c.end, sr)} of the source · ${time(framesOf(c))} long, ends at ${time(endOf(c))}${other}`),
+        h('span', { class: 'meta' }, `${formatTime(c.start, sr)} to ${formatTime(c.end, sr)} of the source · ${time(framesOf(c))} long, ends at ${time(endOf(c))}${other}${shape}`),
       ),
       h(
         'div',
@@ -272,6 +294,8 @@ export function mountMix(o: MixOptions): MixPanel {
         field('Gain (dB)', number('gain', 'gain in dB', c.gainDb, GAIN_MIN_DB, GAIN_MAX_DB, 0.5, (v) => (c.gainDb = v))),
         field('Fade in (ms)', number('fadein', 'fade in, in ms', c.fadeInMs, 0, MAX_FADE_MS, 1, (v) => (c.fadeInMs = v))),
         field('Fade out (ms)', number('fadeout', 'fade out, in ms', c.fadeOutMs, 0, MAX_FADE_MS, 1, (v) => (c.fadeOutMs = v))),
+        field('Pan (−100 left, 100 right)', number('pan', 'pan', c.pan, -PAN_MAX, PAN_MAX, 1, (v) => (c.pan = v))),
+        h('label', { class: 'clip-field check' }, h('span', {}, 'Reverse'), reverseBox),
       ),
       h(
         'div',
@@ -279,6 +303,7 @@ export function mountMix(o: MixOptions): MixPanel {
         h('button', { type: 'button', class: 'small', disabled: !prev, title: 'Start exactly where the clip before it ends', 'aria-label': `Place clip ${n} after the clip before it`, onclick: () => prev && moveTo(endOf(prev)) }, 'After previous'),
         h('button', { type: 'button', class: 'small', disabled: !prev, title: 'Overlap the clip before it by the crossfade length: that clip fades out while this one fades in', 'aria-label': `Crossfade clip ${n} with the clip before it`, onclick: () => prev && crossfadeWith(prev, c) }, 'Crossfade with previous'),
         h('button', { type: 'button', class: 'small', title: 'Open the source with this range selected', onclick: () => o.onShow(src, c.start, c.end) }, 'Show in source'),
+        h('button', { type: 'button', class: 'small', title: 'Cut this clip in two where the playhead is', 'aria-label': `Split clip ${n} at the playhead`, onclick: () => split(c) }, 'Split at playhead'),
         h('button', { type: 'button', class: 'small', 'aria-label': `Duplicate clip ${n}`, onclick: () => duplicate(c) }, 'Duplicate'),
         h('button', { type: 'button', class: 'small danger', 'aria-label': `Remove clip ${n}`, onclick: () => remove(c) }, 'Remove'),
       ),
@@ -294,15 +319,23 @@ export function mountMix(o: MixOptions): MixPanel {
 
   // ---- changing the document ----
   /** After any change: order by start, draw, and save. A change the server refuses is undone by reading its copy back. */
-  function commit(): void {
+  function commit(record = true): void {
     player.stop();
     doc.clips = doc.clips
       .map((c, i) => ({ c, i }))
       .sort((a, b) => a.c.at - b.c.at || a.i - b.i)
       .map((x) => x.c);
     if (doc.clips.length === 0) doc.sampleRate = 0;
+    const now = JSON.stringify(doc);
+    if (record && now !== committed) {
+      undone.push(committed);
+      if (undone.length > 200) undone.shift();
+      redone.length = 0;
+    }
+    committed = now;
+    showHistory();
     render();
-    const snapshot = JSON.parse(JSON.stringify(doc)) as MixDoc;
+    const snapshot = JSON.parse(now) as MixDoc;
     saving = saving
       .then(() => api.saveMix(snapshot))
       .then(
@@ -312,6 +345,24 @@ export function mountMix(o: MixOptions): MixPanel {
           say(body.hidden ? fallbackStatus : status, message(err), 'error');
         },
       );
+  }
+
+  function showHistory(): void {
+    undoButton.disabled = undone.length === 0;
+    redoButton.disabled = redone.length === 0;
+  }
+
+  /** Go one state back (or forward again): the state left behind goes on the other pile. */
+  function step(from: string[], to: string[], word: string): void {
+    const state = from.pop();
+    if (state === undefined) return;
+    to.push(committed);
+    const next = JSON.parse(state) as MixDoc;
+    doc = { ...next, clips: next.clips.filter((c) => sources.has(c.sourceId)) };
+    committed = state;
+    if (picked && !doc.clips.some((c) => c.id === picked)) picked = null;
+    commit(false);
+    say(doc.clips.length ? status : fallbackStatus, `${word}. The mix has ${doc.clips.length} ${doc.clips.length === 1 ? 'clip' : 'clips'}.`);
   }
 
   const fallbackStatus = h('div', { class: 'status', role: 'status', 'aria-live': 'polite' });
@@ -356,6 +407,33 @@ export function mountMix(o: MixOptions): MixPanel {
     picked = copy.id;
     say(status, '');
     commit();
+  }
+
+  /** Cut a clip in two at the playhead. The halves keep the clip's settings; the cut itself gets no fade. */
+  function split(c: MixClip): void {
+    const pos = playhead - c.at;
+    const length = c.end - c.start;
+    if (!(pos > 0 && pos < framesOf(c)) || length < 2) {
+      say(status, 'Put the playhead inside this clip first: the clip is cut where the playhead is.', 'error');
+      return;
+    }
+    if (full()) return;
+    const sr = sourceOf(c).media!.sampleRate;
+    // Source frames played before the playhead.
+    const before = Math.max(1, Math.min(length - 1, rescaleFrame(pos, rate(), sr)));
+    const second: MixClip = { ...c, id: newId(), at: c.at + clipFrames(before, sr, rate()), fadeInMs: 0 };
+    if (c.reverse) {
+      second.end = c.end - before;
+      c.start = second.end;
+    } else {
+      second.start = c.start + before;
+      c.end = second.start;
+    }
+    c.fadeOutMs = 0;
+    doc.clips.push(second);
+    picked = second.id;
+    commit();
+    say(status, `Cut in two at ${time(second.at)}.${sr === rate() ? ' Together the two clips hold the same frames as before.' : ' Each half is now resampled on its own, so the samples around the cut can differ slightly from before.'}`);
   }
 
   function remove(c: MixClip): void {
@@ -515,6 +593,11 @@ export function mountMix(o: MixOptions): MixPanel {
       // A clip whose source this page cannot see cannot be drawn; the server holds the same rule.
       doc = { ...saved, clips: saved.clips.filter((c) => sources.has(c.sourceId)) };
       if (picked && !doc.clips.some((c) => c.id === picked)) picked = null;
+      // What the server holds is the new starting point: earlier states may name sources that are gone.
+      committed = JSON.stringify(doc);
+      undone.length = 0;
+      redone.length = 0;
+      showHistory();
       say(fallbackStatus, '');
       render();
     } catch (err) {
@@ -528,7 +611,7 @@ export function mountMix(o: MixOptions): MixPanel {
     if (doc.clips.length >= MAX_MIX_CLIPS) throw new ApiError(`A mix holds at most ${MAX_MIX_CLIPS} clips.`);
     sources.set(source.id, source);
     if (doc.clips.length === 0) doc = { ...doc, sampleRate: source.media!.sampleRate, clips: [] };
-    const clip: MixClip = { id: newId(), sourceId: source.id, start, end, at: total(), gainDb: 0, fadeInMs: 0, fadeOutMs: 0 };
+    const clip: MixClip = { id: newId(), sourceId: source.id, start, end, at: total(), gainDb: 0, fadeInMs: 0, fadeOutMs: 0, pan: 0, reverse: false };
     doc.clips.push(clip);
     picked = clip.id;
     if (!nameEdited && doc.clips.length === 1) nameInput.value = `${source.title} mix`;

@@ -21,6 +21,8 @@ export interface TimelineClip {
   gain: number;
   fadeIn: number;
   fadeOut: number;
+  /** Drawn from its last frame to its first. */
+  reverse: boolean;
 }
 
 export interface TimelineOptions {
@@ -262,7 +264,7 @@ export class MixTimeline {
         const last = Math.min(w, Math.ceil(x1));
         for (let x = first; x < last; x++) {
           const t = Math.min(1, Math.max(0, (x + 0.5 - x0) / (x1 - x0)));
-          const b = Math.min(buckets - 1, Math.floor(t * buckets));
+          const b = Math.min(buckets - 1, Math.floor((c.reverse ? 1 - t : t) * buckets));
           const k = c.gain * fadeAt(Math.min(c.frames - 1, Math.floor(t * c.frames)), c.frames, c.fadeIn, c.fadeOut);
           const lo = Math.max(-1, Math.min(1, peaks[b * 2]! * k));
           const hi = Math.max(-1, Math.min(1, peaks[b * 2 + 1]! * k));

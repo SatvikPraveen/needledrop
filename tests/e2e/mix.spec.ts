@@ -233,6 +233,88 @@ test('sources at two sample rates mix at either; deleting a source takes its cli
   await expect(mixPanel(page).locator('.clip')).toHaveCount(1);
 });
 
+test('a clip is split at the playhead, changes are undone and redone, and pan and reverse reach the file', async ({ page }) => {
+  await page.goto('/');
+  await load(page);
+  await addRange(page, '0:01.000', '0:02.000');
+  const undo = mixPanel(page).getByRole('button', { name: 'Undo' });
+  const redo = mixPanel(page).getByRole('button', { name: 'Redo' });
+  await expect(undo).toBeEnabled();
+  await expect(redo).toBeDisabled();
+
+  // Without the playhead inside the clip there is nothing to cut.
+  await page.getByRole('button', { name: 'Split clip 1 at the playhead' }).click();
+  await expect(mixStatus(page)).toHaveText('Put the playhead inside this clip first: the clip is cut where the playhead is.');
+
+  // The ruler above the clips places the playhead.
+  const box = (await mixPanel(page).locator('canvas.timeline').boundingBox())!;
+  await page.mouse.click(box.x + box.width * 0.4, box.y + 8);
+  const readout = (await mixPanel(page).locator('.transport .readout').textContent())!;
+  const where = /Playhead (\d+:\d\d\.\d{3})/.exec(readout)![1]!;
+  expect(where).not.toBe('0:00.000');
+  await page.getByRole('button', { name: 'Split clip 1 at the playhead' }).click();
+  await expect(mixPanel(page).locator('.clip')).toHaveCount(2);
+  await expect(page.getByLabel('Clip 2 starts at')).toHaveValue(where);
+  await expect(mixStatus(page)).toHaveText(`Cut in two at ${where}. Together the two clips hold the same frames as before.`);
+  await expect(facts(page)).toHaveText('2 clips · 44,100 Hz, stereo · 0:01.000 (44,100 frames)');
+
+  // The two halves are the clip: the file still holds the source's frames, bit for bit.
+  await page.getByLabel('Mix format').selectOption('wav');
+  await page.getByLabel('Mix quality').selectOption('16');
+  await page.getByRole('button', { name: 'Export mix' }).click();
+  await expect(mixPanel(page).locator('.result').first().locator('.verdict')).toContainText('all 44,100 frames are identical to the mix');
+  let [download] = await Promise.all([page.waitForEvent('download'), mixPanel(page).locator('.result').first().getByRole('link', { name: 'Download' }).click()]);
+  let data = wavData(await readFile(await download.path())).data;
+  let wrong = 0;
+  for (let i = 0; i < 44_100; i++) {
+    if (data.readInt16LE(i * 4) !== signal(44_100 + i, 0, 16) || data.readInt16LE(i * 4 + 2) !== signal(44_100 + i, 1, 16)) wrong++;
+  }
+  expect(wrong).toBe(0);
+
+  // Undo takes the split back, redo makes it again; the keys do the same.
+  await undo.click();
+  await expect(mixPanel(page).locator('.clip')).toHaveCount(1);
+  await expect(mixStatus(page)).toHaveText('Undone. The mix has 1 clip.');
+  await redo.click();
+  await expect(mixPanel(page).locator('.clip')).toHaveCount(2);
+  await undo.focus();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(mixPanel(page).locator('.clip')).toHaveCount(1);
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(mixPanel(page).locator('.clip')).toHaveCount(2);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(mixPanel(page).locator('.clip')).toHaveCount(1);
+
+  // An emptied mix can be brought back.
+  await page.getByRole('button', { name: 'Remove clip 1' }).click();
+  await expect(mixPanel(page)).toContainText('Nothing in the mix yet.');
+  await undo.click();
+  await expect(mixPanel(page).locator('.clip')).toHaveCount(1);
+  await expect(facts(page)).toHaveText('1 clip · 44,100 Hz, stereo · 0:01.000 (44,100 frames)');
+
+  // Backwards and all the way right: the left side is silent, the right holds the frames from last to first.
+  await page.getByLabel('Play clip 1 backwards').check();
+  const pan = page.getByLabel('Clip 1 pan', { exact: true });
+  await pan.fill('100');
+  await pan.press('Tab');
+  await expect(mixPanel(page).locator('.clip').first()).toContainText('played backwards · panned 100% right');
+  await page.getByRole('button', { name: 'Export mix' }).click();
+  await expect(mixPanel(page).locator('.result')).toHaveCount(2);
+  [download] = await Promise.all([page.waitForEvent('download'), mixPanel(page).locator('.result').first().getByRole('link', { name: 'Download' }).click()]);
+  data = wavData(await readFile(await download.path())).data;
+  wrong = 0;
+  for (let i = 0; i < 44_100; i++) {
+    if (data.readInt16LE(i * 4) !== 0 || data.readInt16LE(i * 4 + 2) !== signal(88_199 - i, 1, 16)) wrong++;
+  }
+  expect(wrong).toBe(0);
+
+  // The saved mix holds both settings.
+  await page.reload();
+  await expect(page.getByLabel('Play clip 1 backwards')).toBeChecked();
+  await expect(page.getByLabel('Clip 1 pan', { exact: true })).toHaveValue('100');
+  await expect(mixPanel(page).getByRole('button', { name: 'Undo' })).toBeDisabled();
+});
+
 test('the mix fits a phone', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 800 });
   await page.goto('/');

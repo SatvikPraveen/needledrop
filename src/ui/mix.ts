@@ -683,7 +683,7 @@ export function mountMix(o: MixOptions): MixPanel {
     if (doc.clips.length >= MAX_MIX_CLIPS) throw new ApiError(`A mix holds at most ${MAX_MIX_CLIPS} clips.`);
     sources.set(source.id, source);
     if (doc.clips.length === 0) doc = { ...doc, sampleRate: source.media!.sampleRate, clips: [] };
-    const clip: MixClip = { id: newId(), sourceId: source.id, start, end, at: total(), gainDb: 0, fadeInMs: 0, fadeOutMs: 0, pan: 0, reverse: false };
+    const clip: MixClip = { id: newId(), sourceId: source.id, start, end, at: total(), gainDb: 0, fadeInMs: 0, fadeOutMs: 0, pan: 0, reverse: false, speed: 1, pitch: 0 };
     doc.clips.push(clip);
     picked = clip.id;
     if (!nameEdited && doc.clips.length === 1) nameInput.value = `${source.title} mix`;

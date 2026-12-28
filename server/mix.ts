@@ -8,8 +8,11 @@
  * clips that cover that frame, rounded once to a 32-bit float. A mix of one
  * clip at 0 dB without fades is therefore the cut itself, bit for bit.
  *
- * ffmpeg is used for one thing only: resampling a clip whose source has
- * another sample rate than the mix. Its output is measured and reported.
+ * A clip is changed before it is summed in three cases only, each reported:
+ * its source has another sample rate than the mix (ffmpeg resamples it), its
+ * pitch is shifted (ffmpeg resamples it from a shifted rate), or its speed is
+ * changed (time-stretched in `stretch.ts`). Such a clip is no longer exact to
+ * its source; every other clip is.
  */
 import { randomBytes } from 'node:crypto';
 import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
@@ -26,9 +29,14 @@ import {
   MAX_FADE_MS,
   MAX_MIX_CLIPS,
   MAX_MIX_SECONDS,
+  MAX_STRETCH_SECONDS,
   mixLength,
   PAN_MAX,
   panGains,
+  PITCH_MAX,
+  pitchedRate,
+  SPEED_MAX,
+  SPEED_MIN,
   PROTECT_PEAK,
   type ClipLoudness,
   type MixClip,
@@ -40,7 +48,9 @@ import {
 } from '../shared/mix.ts';
 import { msToFrames } from '../shared/time.ts';
 import { encodeChecked, loudnessTargetOf, safeFileName } from './export.ts';
+import { BPM_MAX, BPM_MIN } from '../shared/beats.ts';
 import { measureLoudness } from './loudness.ts';
+import { stretch } from './stretch.ts';
 import { readFrames } from './pcm.ts';
 import { lastLine, run } from './run.ts';
 import { UserError, type Store } from './store.ts';
@@ -72,6 +82,8 @@ export function validateMix(body: unknown, store: Store): MixDoc {
   const avoidClipping = b['avoidClipping'] === undefined ? true : b['avoidClipping'];
   if (typeof avoidClipping !== 'boolean') throw new UserError('"avoidClipping" must be true or false.');
   const loudnessTarget = loudnessTargetOf(b['loudnessTarget']);
+  const bpm = b['bpm'] === undefined || b['bpm'] === null ? null : num(b['bpm'], BPM_MIN, BPM_MAX);
+  if (Number.isNaN(bpm)) throw new UserError(`The tempo of a mix must be between ${BPM_MIN} and ${BPM_MAX} beats per minute.`);
 
   const clips: MixClip[] = [];
   const rates = new Set<number>();
@@ -99,23 +111,30 @@ export function validateMix(body: unknown, store: Store): MixDoc {
     if (Number.isNaN(pan)) throw new UserError(`A clip's pan must be between −${PAN_MAX} (left) and ${PAN_MAX} (right).`);
     const reverse = c['reverse'] === undefined ? false : c['reverse'];
     if (typeof reverse !== 'boolean') throw new UserError('"reverse" must be true or false.');
+    const speed = c['speed'] === undefined ? 1 : num(c['speed'], SPEED_MIN, SPEED_MAX);
+    if (Number.isNaN(speed)) throw new UserError(`A clip's speed must be between ${SPEED_MIN} and ${SPEED_MAX} times its own.`);
+    const pitch = c['pitch'] === undefined ? 0 : num(c['pitch'], -PITCH_MAX, PITCH_MAX);
+    if (Number.isNaN(pitch)) throw new UserError(`A clip's pitch shift must be between −${PITCH_MAX} and ${PITCH_MAX} semitones.`);
+    if ((speed !== 1 || pitch !== 0) && end - start > MAX_STRETCH_SECONDS * info.media.sampleRate) {
+      throw new UserError(`A clip with a changed speed or pitch can hold at most ${MAX_STRETCH_SECONDS / 60} minutes of its source; “${info.title}” holds more. Split it first.`);
+    }
     rates.add(info.media.sampleRate);
-    clips.push({ id, sourceId: info.id, start, end, at, gainDb, fadeInMs, fadeOutMs, pan, reverse });
+    clips.push({ id, sourceId: info.id, start, end, at, gainDb, fadeInMs, fadeOutMs, pan, reverse, speed, pitch });
   }
-  if (clips.length === 0) return { sampleRate: 0, clips, masterGainDb, avoidClipping, loudnessTarget };
+  if (clips.length === 0) return { sampleRate: 0, clips, masterGainDb, avoidClipping, loudnessTarget, bpm };
 
   const sampleRate = b['sampleRate'];
   if (typeof sampleRate !== 'number' || !rates.has(sampleRate)) {
     throw new UserError(`The sample rate of a mix must be that of one of its sources (${[...rates].sort((x, y) => x - y).join(', ')} Hz).`);
   }
-  const length = mixLength(clips.map((c) => ({ at: c.at, frames: clipFrames(c.end - c.start, store.get(c.sourceId)!.media!.sampleRate, sampleRate) })));
+  const length = mixLength(clips.map((c) => ({ at: c.at, frames: clipFrames(c.end - c.start, store.get(c.sourceId)!.media!.sampleRate, sampleRate, c.speed) })));
   if (length > MAX_MIX_SECONDS * sampleRate) throw new UserError(`A mix can be at most ${MAX_MIX_SECONDS / 60} minutes long.`);
-  return { sampleRate, clips, masterGainDb, avoidClipping, loudnessTarget };
+  return { sampleRate, clips, masterGainDb, avoidClipping, loudnessTarget, bpm };
 }
 
 /** Length of a valid mix in frames. */
 export function mixFrames(doc: MixDoc, store: Store): number {
-  return mixLength(doc.clips.map((c) => ({ at: c.at, frames: clipFrames(c.end - c.start, store.get(c.sourceId)!.media!.sampleRate, doc.sampleRate) })));
+  return mixLength(doc.clips.map((c) => ({ at: c.at, frames: clipFrames(c.end - c.start, store.get(c.sourceId)!.media!.sampleRate, doc.sampleRate, c.speed) })));
 }
 
 interface Placed {
@@ -133,14 +152,32 @@ interface Placed {
   right: number;
 }
 
-/** Frames [start, end) of a source, resampled by ffmpeg to `rate`, as a float file at `dest`. Returns the frames produced. */
-async function resampleClip(tools: Tools, pcm: FileHandle, channels: number, sourceRate: number, start: number, end: number, rate: number, dest: string, signal: AbortSignal): Promise<number> {
+/**
+ * Frames [start, end) of a source made ready for a mix at `rate`, as a float file at `dest`: resampled by
+ * ffmpeg when its rate differs or its pitch is shifted, then time-stretched here when its speed still
+ * differs from the one asked for. Returns what each step did.
+ *
+ * Pitch is shifted the way a tape does it: the samples are read as if recorded at a higher or lower rate
+ * (which changes pitch and speed together) and resampled; the stretch then puts the speed back.
+ */
+async function processClip(
+  tools: Tools,
+  pcm: FileHandle,
+  channels: number,
+  sourceRate: number,
+  clip: MixClip,
+  rate: number,
+  frames: number,
+  dest: string,
+  signal: AbortSignal,
+): Promise<{ resampledFrames: number | null; stretchedBy: number }> {
   const cut = `${dest}.cut`;
+  const resampled = `${dest}.rs`;
   try {
     const out = await open(cut, 'w');
     try {
-      for (let at = start; at < end; at += CHUNK) {
-        const n = Math.min(CHUNK, end - at);
+      for (let at = clip.start; at < clip.end; at += CHUNK) {
+        const n = Math.min(CHUNK, clip.end - at);
         const data = await readFrames(pcm, channels, at, n);
         if (data.length !== n * channels) throw new Error('The decoded file is shorter than its recorded length.');
         await out.write(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
@@ -148,15 +185,33 @@ async function resampleClip(tools: Tools, pcm: FileHandle, channels: number, sou
     } finally {
       await out.close();
     }
-    const r = await run(
-      tools.ffmpeg,
-      ['-nostdin', '-hide_banner', '-v', 'error', '-f', 'f32le', '-ar', String(sourceRate), '-ac', String(channels), '-i', cut, '-af', `aresample=${rate}`, '-c:a', 'pcm_f32le', '-f', 'f32le', '-y', dest],
-      { signal },
-    );
-    if (r.code !== 0) throw new Error(`ffmpeg could not resample a clip: ${lastLine(r.stderr)}`);
-    return Math.floor((await stat(dest)).size / (channels * 4));
+    const readAt = pitchedRate(sourceRate, clip.pitch);
+    let resampledFrames: number | null = null;
+    let current = cut;
+    if (readAt !== rate) {
+      const r = await run(
+        tools.ffmpeg,
+        ['-nostdin', '-hide_banner', '-v', 'error', '-f', 'f32le', '-ar', String(readAt), '-ac', String(channels), '-i', cut, '-af', `aresample=${rate}`, '-c:a', 'pcm_f32le', '-f', 'f32le', '-y', resampled],
+        { signal },
+      );
+      if (r.code !== 0) throw new Error(`ffmpeg could not resample a clip: ${lastLine(r.stderr)}`);
+      resampledFrames = Math.floor((await stat(resampled)).size / (channels * 4));
+      current = resampled;
+    }
+    // Reading at another rate already changed the speed by readAt / sourceRate; the stretch supplies the rest.
+    const stretchedBy = (clip.speed * sourceRate) / readAt;
+    if (Math.abs(stretchedBy - 1) < 1e-9) {
+      await rename(current, dest);
+      return { resampledFrames, stretchedBy: 1 };
+    }
+    const bytes = await readFile(current);
+    const input = new Float32Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.length / 4));
+    const stretched = await stretch(input, channels, rate, stretchedBy, frames, signal);
+    await writeFile(dest, Buffer.from(stretched.buffer, stretched.byteOffset, stretched.byteLength));
+    return { resampledFrames, stretchedBy };
   } finally {
     await rm(cut, { force: true });
+    await rm(resampled, { force: true });
   }
 }
 
@@ -174,7 +229,7 @@ export async function renderMix(tools: Tools, store: Store, doc: MixDoc, dest: s
     for (const [i, clip] of doc.clips.entries()) {
       const src = await store.ready(clip.sourceId);
       const sourceFrames = clip.end - clip.start;
-      const frames = clipFrames(sourceFrames, src.media.sampleRate, rate);
+      const frames = clipFrames(sourceFrames, src.media.sampleRate, rate, clip.speed);
       const fades = fitFades(frames, msToFrames(clip.fadeInMs, rate), msToFrames(clip.fadeOutMs, rate));
       const report: MixClipReport = {
         id: clip.id,
@@ -192,16 +247,21 @@ export async function renderMix(tools: Tools, store: Store, doc: MixDoc, dest: s
         fadeOutFrames: fades.fadeOut,
         pan: clip.pan,
         reverse: clip.reverse,
+        speed: clip.speed,
+        pitch: clip.pitch,
+        stretchedBy: 1,
       };
       // A panned clip needs two sides to move between, whatever its source has.
       channels = Math.max(channels, src.media.channels, clip.pan !== 0 ? 2 : 1);
       const [left, right] = panGains(clip.pan);
-      if (src.media.sampleRate === rate) {
+      if (src.media.sampleRate === rate && clip.speed === 1 && clip.pitch === 0) {
         placed.push({ report, fh: src.pcm, own: false, channels: src.media.channels, first: clip.start, mustHold: frames, gain: dbToGain(clip.gainDb), left, right });
       } else {
         const file = `${tmp}.clip${i}.f32`;
         temps.push(file);
-        report.resampledFrames = await resampleClip(tools, src.pcm, src.media.channels, src.media.sampleRate, clip.start, clip.end, rate, file, signal);
+        const did = await processClip(tools, src.pcm, src.media.channels, src.media.sampleRate, clip, rate, frames, file, signal);
+        report.resampledFrames = did.resampledFrames;
+        report.stretchedBy = did.stretchedBy;
         placed.push({ report, fh: await open(file, 'r'), own: true, channels: src.media.channels, first: 0, mustHold: 0, gain: dbToGain(clip.gainDb), left, right });
       }
     }
@@ -392,7 +452,7 @@ export class Mixes {
     const found: ClipLoudness[] = [];
     try {
       for (const clip of doc.clips) {
-        const alone: MixDoc = { sampleRate: doc.sampleRate, clips: [{ ...clip, at: 0 }], masterGainDb: 0, avoidClipping: false, loudnessTarget: null };
+        const alone: MixDoc = { sampleRate: doc.sampleRate, clips: [{ ...clip, at: 0 }], masterGainDb: 0, avoidClipping: false, loudnessTarget: null, bpm: null };
         found.push({ id: clip.id, lufs: (await renderMix(this.tools, this.store, alone, file, tmp, signal, channels)).lufs });
       }
     } finally {

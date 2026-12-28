@@ -3,10 +3,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { dbToGain, fadeAt, PROTECT_PEAK, type MixClip, type MixDoc, type MixExportResult, type MixRender } from '../../shared/mix.ts';
 import type { SourceInfo } from '../../shared/protocol.ts';
 import { KEPT_MIX_EXPORTS } from '../../server/mix.ts';
+import { timingBound } from '../../server/stretch.ts';
 import { readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { startApp } from '../../server/http.ts';
-import { decodeWith, exportOf, pcm, signal, signalWav, startRig, upload, wavData, wavFile, type Rig } from './helpers.ts';
+import { clickWav, decodeWith, exportOf, pcm, signal, signalWav, startRig, upload, wavData, wavFile, type Rig } from './helpers.ts';
 
 const HOSTED_PAGE = 'https://pages.example';
 const RATE = 44100;
@@ -44,8 +45,8 @@ afterAll(async () => {
 
 let n = 0;
 const pcmOf = (source: SourceInfo, start: number, end: number) => pcm(rig, source.id, start, end);
-const clip = (source: SourceInfo, start: number, end: number, at: number, more: Partial<MixClip> = {}): MixClip => ({ id: `c${n++}`, sourceId: source.id, start, end, at, gainDb: 0, fadeInMs: 0, fadeOutMs: 0, pan: 0, reverse: false, ...more });
-const mix = (clips: MixClip[], more: Partial<MixDoc> = {}): MixDoc => ({ sampleRate: RATE, clips, masterGainDb: 0, avoidClipping: false, loudnessTarget: null, ...more });
+const clip = (source: SourceInfo, start: number, end: number, at: number, more: Partial<MixClip> = {}): MixClip => ({ id: `c${n++}`, sourceId: source.id, start, end, at, gainDb: 0, fadeInMs: 0, fadeOutMs: 0, pan: 0, reverse: false, speed: 1, pitch: 0, ...more });
+const mix = (clips: MixClip[], more: Partial<MixDoc> = {}): MixDoc => ({ sampleRate: RATE, clips, masterGainDb: 0, avoidClipping: false, loudnessTarget: null, bpm: null, ...more });
 const s16 = (frame: number, channel: number) => signal(frame, channel, 16) / 32768;
 
 function send(method: string, path: string, body: unknown, origin = rig.origin): Promise<Response> {
@@ -223,6 +224,103 @@ describe('pan and reverse', () => {
     expect((await send('POST', '/api/mix/preview', mix([clip(stereo, 0, 100, 0, { pan: 101 })]))).status).toBe(400);
     expect((await send('POST', '/api/mix/preview', mix([clip(stereo, 0, 100, 0, { reverse: 'yes' as unknown as boolean })]))).status).toBe(400);
     await send('PUT', '/api/mix', mix([]));
+  });
+});
+
+/** Upward zero crossings per second over the middle of one channel of interleaved samples. */
+function frequencyOf(data: Float32Array, channels: number, rate: number): number {
+  const frames = data.length / channels;
+  const lo = Math.floor(frames * 0.1);
+  const hi = Math.floor(frames * 0.9);
+  let count = 0;
+  for (let i = lo + 1; i < hi; i++) if (data[(i - 1) * channels]! <= 0 && data[i * channels]! > 0) count++;
+  return (count * rate) / (hi - lo);
+}
+
+/** A mix as a 32-bit float file: its samples, and the full report with what became of each clip (a preview's header leaves the clips out). */
+async function rendered(doc: MixDoc): Promise<{ data: Float32Array; render: MixExportResult }> {
+  const { result, file } = await exportMix(doc, 'wav', 'f32');
+  const bytes = wavData(file).data;
+  const data = new Float32Array(bytes.length / 4);
+  for (let i = 0; i < data.length; i++) data[i] = bytes.readFloatLE(i * 4);
+  return { data, render: result };
+}
+
+describe('speed and pitch', () => {
+  let tone: SourceInfo;
+  let ticks: SourceInfo;
+  const FIRST = 5000;
+  const BEAT = 17640; // 150 BPM at 44.1 kHz
+  beforeAll(async () => {
+    tone = await upload(rig, 'tone.wav', sineWav(4, -12));
+    ticks = await upload(rig, 'ticks.wav', clickWav(RATE, 6, 150, FIRST));
+  });
+
+  it('a faster clip is shorter by exactly the ratio, keeps its pitch, and says how it was made', async () => {
+    const { data, render } = await rendered(mix([clip(tone, 0, RATE * 4, 0, { speed: 1.25 })]));
+    expect(render.frames).toBe(Math.round((RATE * 4) / 1.25));
+    expect(render.clips[0]).toMatchObject({ speed: 1.25, pitch: 0, stretchedBy: 1.25, resampledFrames: null, frames: 141120 });
+    expect(Math.abs(frequencyOf(data, 2, RATE) - 997)).toBeLessThan(2);
+    expect(Math.abs(20 * Math.log10(render.peak) + 12)).toBeLessThan(1);
+  });
+
+  it('a slower clip is longer, and its sounds are where the speed puts them', async () => {
+    const speed = 0.8;
+    const { data, render } = await preview(mix([clip(ticks, 0, RATE * 6, 0, { speed })]));
+    expect(render.frames).toBe(Math.round((RATE * 6) / speed));
+    let worst = 0;
+    for (let at = FIRST; at < RATE * 6 - 2000; at += BEAT) {
+      const want = at / speed;
+      let peak = Math.floor(want - 3000);
+      for (let i = peak; i < want + 3000 && i < render.frames; i++) if (Math.abs(data[i]!) > Math.abs(data[peak]!)) peak = i;
+      expect(Math.abs(data[peak]!)).toBeGreaterThan(0.15);
+      worst = Math.max(worst, Math.abs(peak - want));
+    }
+    expect(worst).toBeLessThanOrEqual(timingBound(RATE, speed) + 8);
+  });
+
+  it('a pitch shift keeps the length and moves the pitch: an octave up doubles the frequency', async () => {
+    const { data, render } = await rendered(mix([clip(tone, 0, RATE * 4, 0, { pitch: 12 })]));
+    expect(render.frames).toBe(RATE * 4);
+    // Read at twice the rate and resampled, the clip was half as long; the stretch brought the length back.
+    expect(render.clips[0]).toMatchObject({ pitch: 12, speed: 1, stretchedBy: 0.5 });
+    expect(Math.abs(render.clips[0]!.resampledFrames! - RATE * 2)).toBeLessThanOrEqual(2);
+    expect(Math.abs(frequencyOf(data, 2, RATE) - 1994)).toBeLessThan(4);
+    const down = await preview(mix([clip(tone, 0, RATE * 4, 0, { pitch: -7 })]));
+    expect(down.render.frames).toBe(RATE * 4);
+    expect(Math.abs(frequencyOf(down.data, 2, RATE) - 997 * 2 ** (-7 / 12))).toBeLessThan(2);
+  });
+
+  it('speed and pitch that go together, like a record played faster, need no stretching', async () => {
+    const { data, render } = await rendered(mix([clip(tone, 0, RATE * 4, 0, { pitch: 12, speed: 2 })]));
+    expect(render.frames).toBe(RATE * 2);
+    expect(render.clips[0]).toMatchObject({ stretchedBy: 1 });
+    expect(Math.abs(frequencyOf(data, 2, RATE) - 1994)).toBeLessThan(4);
+  });
+
+  it('a changed clip can also be reversed, panned and faded, and its file is checked like any other', async () => {
+    const { result } = await exportMix(mix([clip(tone, 0, RATE * 2, 100, { speed: 1.1, pitch: -2, reverse: true, pan: 30, fadeInMs: 50 })]), 'flac', '24');
+    expect(result.frames).toBe(100 + Math.round((RATE * 2) / 1.1));
+    expect(result.verification).toMatchObject({ decodedFrames: result.frames, expectedFrames: result.frames });
+    expect(result.clips[0]!.stretchedBy).toBeCloseTo((1.1 * RATE) / Math.round(RATE * 2 ** (-2 / 12)), 12);
+  });
+
+  it('speed 1 and pitch 0 are the defaults, and values out of range are refused', async () => {
+    const { speed: _s, pitch: _p, ...old } = clip(stereo, 0, 100, 0);
+    const saved = await send('PUT', '/api/mix', mix([old as MixClip]));
+    expect(((await saved.json()) as MixDoc).clips[0]).toMatchObject({ speed: 1, pitch: 0 });
+    await send('PUT', '/api/mix', mix([]));
+    for (const [more, why] of [
+      [{ speed: 0.4 }, 'A clip\'s speed must be between 0.5 and 2 times its own.'],
+      [{ speed: 2.1 }, 'A clip\'s speed must be between 0.5 and 2 times its own.'],
+      [{ pitch: 13 }, 'A clip\'s pitch shift must be between −12 and 12 semitones.'],
+    ] as const) {
+      const res = await send('POST', '/api/mix/preview', mix([clip(stereo, 0, 100, 0, more)]));
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe(why);
+    }
+    const res = await send('POST', '/api/mix/preview', { ...mix([clip(stereo, 0, 100, 0)]), bpm: 301 });
+    expect(((await res.json()) as { error: string }).error).toBe('The tempo of a mix must be between 30 and 300 beats per minute.');
   });
 });
 
@@ -475,7 +573,7 @@ describe('the saved mix', () => {
     // The rate came from the deleted source: the mix takes the rate of the clip that is left.
     expect(await (await fetch(`${rig.origin}/api/mix`)).json()).toEqual({ ...doc, sampleRate: RATE, clips: [doc.clips[0]] });
     await send('PUT', '/api/mix', mix([]));
-    expect(await (await fetch(`${rig.origin}/api/mix`)).json()).toEqual({ sampleRate: 0, clips: [], masterGainDb: 0, avoidClipping: false, loudnessTarget: null });
+    expect(await (await fetch(`${rig.origin}/api/mix`)).json()).toEqual({ sampleRate: 0, clips: [], masterGainDb: 0, avoidClipping: false, loudnessTarget: null, bpm: null });
   });
 
   it('cannot be changed or rendered from another site, and only the hosted page may read what was measured', async () => {
@@ -503,7 +601,7 @@ describe('starting again', () => {
     try {
       const a = await upload(own, 'a.wav', signalWav(1000, RATE, 2, 16));
       const b = await upload(own, 'b.wav', signalWav(1000, 48000, 1, 16));
-      const doc: MixDoc = { sampleRate: 48000, clips: [clip(a, 0, 500, 0), clip(b, 0, 500, 100, { gainDb: -3 })], masterGainDb: -1, avoidClipping: true, loudnessTarget: -16 };
+      const doc: MixDoc = { sampleRate: 48000, clips: [clip(a, 0, 500, 0), clip(b, 0, 500, 100, { gainDb: -3 })], masterGainDb: -1, avoidClipping: true, loudnessTarget: -16, bpm: 124.5 };
       const put = (origin: string, body: unknown) => fetch(`${origin}/api/mix`, { method: 'PUT', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) });
       expect((await put(own.origin, doc)).status).toBe(200);
       await own.app.close();

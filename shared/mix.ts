@@ -26,6 +26,10 @@ export interface MixClip {
   pan: number;
   /** Play the clip's frames from last to first. */
   reverse: boolean;
+  /** How fast the clip plays: 1 is its own speed, 2 twice as fast and half as long. Pitch is kept. */
+  speed: number;
+  /** Pitch shift in semitones; 0 is none. Length is kept. */
+  pitch: number;
 }
 
 export interface MixDoc {
@@ -38,9 +42,11 @@ export interface MixDoc {
   avoidClipping: boolean;
   /** Bring the whole mix to this integrated loudness, in LUFS, with one gain. Null leaves the level as it is. */
   loudnessTarget: number | null;
+  /** Tempo of the mix in beats per minute, for its beat lines and for matching clips to it. Null for none. Beat 1 is frame 0. */
+  bpm: number | null;
 }
 
-export const EMPTY_MIX: MixDoc = { sampleRate: 0, clips: [], masterGainDb: 0, avoidClipping: true, loudnessTarget: null };
+export const EMPTY_MIX: MixDoc = { sampleRate: 0, clips: [], masterGainDb: 0, avoidClipping: true, loudnessTarget: null, bpm: null };
 
 export const MAX_MIX_CLIPS = 64;
 /** Longest mix, in seconds. */
@@ -49,6 +55,11 @@ export const GAIN_MIN_DB = -60;
 export const GAIN_MAX_DB = 24;
 export const MAX_FADE_MS = 600_000;
 export const PAN_MAX = 100;
+export const SPEED_MIN = 0.5;
+export const SPEED_MAX = 2;
+export const PITCH_MAX = 12;
+/** Longest stretch of a source, in seconds, that a clip with a changed speed or pitch can hold. */
+export const MAX_STRETCH_SECONDS = 600;
 /** With "avoid clipping", the highest sample is brought to this level (−0.1 dBFS) when it would be above full scale. */
 export const PROTECT_PEAK = 10 ** (-0.1 / 20);
 
@@ -71,6 +82,10 @@ export interface MixClipReport {
   fadeOutFrames: number;
   pan: number;
   reverse: boolean;
+  speed: number;
+  pitch: number;
+  /** The speed change made by time-stretching (1 when none was needed), after any resampling. */
+  stretchedBy: number;
 }
 
 /** Measured facts of a rendered mix. */
@@ -158,9 +173,17 @@ export function fadeAt(pos: number, total: number, fadeIn: number, fadeOut: numb
   return g;
 }
 
-/** Length in the mix of `sourceFrames` frames of a source: the same frames at the same rate, the nearest whole number otherwise. */
-export function clipFrames(sourceFrames: number, sourceRate: number, mixRate: number): number {
-  return sourceRate === mixRate ? sourceFrames : Math.max(1, Math.round((sourceFrames * mixRate) / sourceRate));
+/**
+ * Length in the mix of `sourceFrames` frames of a source: the same frames at the same rate and speed,
+ * the nearest whole number to its duration otherwise.
+ */
+export function clipFrames(sourceFrames: number, sourceRate: number, mixRate: number, speed = 1): number {
+  return sourceRate === mixRate && speed === 1 ? sourceFrames : Math.max(1, Math.round((sourceFrames * mixRate) / (sourceRate * speed)));
+}
+
+/** The sample rate to read a source at so that resampling it to its own rate shifts it by `pitch` semitones: a whole number. */
+export function pitchedRate(sourceRate: number, pitch: number): number {
+  return pitch === 0 ? sourceRate : Math.round(sourceRate * 2 ** (pitch / 12));
 }
 
 /** A position of the mix carried to another sample rate: the nearest frame. */

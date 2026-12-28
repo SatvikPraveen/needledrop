@@ -23,10 +23,10 @@ function clicks(rate: number, seconds: number, bpm: number, first: number, noise
   return out;
 }
 
-function estimate(rate: number, mono: Float32Array): { bpm: number; first: number; confidence: number } | null {
+async function estimate(rate: number, mono: Float32Array): Promise<{ bpm: number; first: number; confidence: number } | null> {
   const n = windowFor(rate);
   const hop = Math.round(rate / ENVELOPE_RATE);
-  const found = tempoOf(onsetEnvelope(mono, n, hop));
+  const found = tempoOf(await onsetEnvelope(mono, n, hop));
   if (!found) return null;
   const beat = found.period * hop;
   let first = found.phase * hop + n * ONSET_IN_WINDOW;
@@ -57,8 +57,8 @@ describe('tempo of a click track', () => {
     [44100, 100.5, 12345],
     [22050, 140, 5000],
   ] as const) {
-    it(`${bpm} BPM at ${rate} Hz, first click at frame ${first}`, () => {
-      const got = estimate(rate, clicks(rate, 60, bpm, first, 0.01))!;
+    it(`${bpm} BPM at ${rate} Hz, first click at frame ${first}`, async () => {
+      const got = (await estimate(rate, clicks(rate, 60, bpm, first, 0.01)))!;
       expect(got).not.toBeNull();
       // A pulse and the pulse at half its speed repeat alike; fast tempos may be reported an octave down.
       const octave = bpm > 160 && Math.abs(got.bpm - bpm / 2) < 0.02 ? 2 : 1;
@@ -71,9 +71,9 @@ describe('tempo of a click track', () => {
     });
   }
 
-  it('silence and noise without a pulse have no tempo or little confidence', () => {
-    expect(estimate(44100, new Float32Array(44100 * 20))).toBeNull();
-    const noise = estimate(44100, clicks(44100, 30, 120, 44100 * 100, 0.3));
+  it('silence and noise without a pulse have no tempo or little confidence', async () => {
+    expect(await estimate(44100, new Float32Array(44100 * 20))).toBeNull();
+    const noise = await estimate(44100, clicks(44100, 30, 120, 44100 * 100, 0.3));
     expect(noise === null || noise.confidence < 0.1).toBe(true);
   });
 });

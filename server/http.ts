@@ -16,11 +16,12 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { COOKIE_BROWSERS, FORMATS, MAX_PREVIEW_SECONDS, type CookieBrowser, type ExportResult, type Health } from '../shared/protocol.ts';
+import { COOKIE_BROWSERS, FORMATS, MAX_PREVIEW_SECONDS, type CookieBrowser, type ExportResult, type Health, type TempoResult } from '../shared/protocol.ts';
 import { exportSample } from './export.ts';
 import { Mixes, mixFrames, validateMix } from './mix.ts';
 import { peaksFor, readFrames, wav16Bytes, WAV16_MAX_SAMPLES, WAV_HEADER_BYTES } from './pcm.ts';
 import { Store, UserError, type Limits } from './store.ts';
+import { estimateTempo, MAX_TEMPO_SECONDS } from './tempo.ts';
 import type { Tools } from './tools.ts';
 
 export interface AppOptions {
@@ -261,6 +262,25 @@ export async function startApp(opts: AppOptions): Promise<App> {
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': peaks.byteLength, 'cache-control': 'no-store' });
       res.end(Buffer.from(peaks.buffer));
       return;
+    }
+
+    if (parts.length === 3 && parts[2] === 'grid' && method === 'PUT') {
+      return json(res, 200, await store.setGrid(id, await readJson(req)));
+    }
+
+    if (parts.length === 3 && parts[2] === 'tempo' && method === 'POST') {
+      const src = await store.ready(id);
+      const body = (await readJson(req)) as { start?: unknown; end?: unknown } | null;
+      const start = body?.start ?? 0;
+      const asked = body?.end ?? src.info.frames;
+      if (typeof start !== 'number' || typeof asked !== 'number' || !Number.isSafeInteger(start) || !Number.isSafeInteger(asked) || !(start >= 0 && start < asked && asked <= src.info.frames)) {
+        throw new UserError('Range outside the source.');
+      }
+      // A longer stretch is analysed from its start; the answer says how far it went.
+      const end = Math.min(asked, start + MAX_TEMPO_SECONDS * src.media.sampleRate);
+      const found = await estimateTempo(src.pcm, src.media.channels, src.media.sampleRate, start, end, abortOnClose(res));
+      const result: TempoResult = { estimate: found && { bpm: found.bpm, anchor: found.anchor, confidence: found.confidence }, start, end };
+      return json(res, 200, result);
     }
 
     if (parts.length === 3 && parts[2] === 'pcm' && method === 'GET') {

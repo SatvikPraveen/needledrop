@@ -1,4 +1,5 @@
 /** Types and constants shared by the server and the page. */
+import type { BeatGrid } from './beats.ts';
 
 export type SourceState = 'fetching' | 'probing' | 'decoding' | 'indexing' | 'ready' | 'error';
 
@@ -35,6 +36,23 @@ export interface SourceInfo {
   frames: number;
   /** Bytes this source holds on disk. */
   diskBytes: number;
+  /** The beat grid kept with this source, or null. */
+  grid: BeatGrid | null;
+}
+
+/** What estimating the tempo of a stretch found. */
+export interface TempoResult {
+  /** Null when no steady beat was found. */
+  estimate: null | {
+    bpm: number;
+    /** Frame of the first beat at or after the start of the stretch. */
+    anchor: number;
+    /** 0 to 1: how regularly the onsets repeat at this tempo. */
+    confidence: number;
+  };
+  /** The stretch that was analysed. */
+  start: number;
+  end: number;
 }
 
 export const FORMAT_IDS = ['wav', 'flac', 'mp3', 'm4a', 'opus'] as const;

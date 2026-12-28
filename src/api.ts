@@ -6,7 +6,8 @@
  * is only the interface, and calls the server running on the visitor's own machine.
  */
 import type { MixDoc, MixExportRequest, MixExportResult, MixRender, ClipLoudness } from '../shared/mix.ts';
-import type { CookieBrowser, ExportRequest, ExportResult, Health, SourceInfo } from '../shared/protocol.ts';
+import type { BeatGrid } from '../shared/beats.ts';
+import type { CookieBrowser, ExportRequest, ExportResult, Health, SourceInfo, TempoResult } from '../shared/protocol.ts';
 
 export const API_BASE: string = (import.meta.env['VITE_API_BASE'] as string | undefined) ?? '';
 /** True for the copy served from somewhere other than the server (GitHub Pages). */
@@ -80,6 +81,10 @@ export const api = {
     floats(`/api/sources/${id}/peaks?start=${start}&end=${end}&buckets=${buckets}`, signal),
   /** Frames [start, end) as interleaved floats. */
   pcm: (id: string, start: number, end: number, signal?: AbortSignal) => floats(`/api/sources/${id}/pcm?start=${start}&end=${end}`, signal),
+  /** Estimate the tempo of frames [start, end). */
+  tempo: (id: string, start: number, end: number) => call<TempoResult>(`/api/sources/${id}/tempo`, post({ start, end })),
+  /** Keep a beat grid with the source, or remove it with null. */
+  setGrid: (id: string, grid: BeatGrid | null) => call<SourceInfo>(`/api/sources/${id}/grid`, { ...post(grid), method: 'PUT' }),
   audioUrl: (id: string) => `${API_BASE}/api/sources/${id}/audio.wav`,
   export: (id: string, req: ExportRequest) => call<ExportResult>(`/api/sources/${id}/exports`, post(req)),
   exportUrl: (id: string, exportId: string, download = false) => `${API_BASE}/api/sources/${id}/exports/${exportId}${download ? '?download' : ''}`,

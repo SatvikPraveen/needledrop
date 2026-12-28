@@ -83,8 +83,9 @@ export function windowFor(sampleRate: number): number {
 /**
  * The onset envelope of mono samples: one value per `hop` frames. Value t
  * compares the window starting at frame t * hop with the one before it.
+ * Pauses now and then so that a long analysis does not hold up the server.
  */
-export function onsetEnvelope(mono: Float32Array, n: number, hop: number): Float32Array {
+export async function onsetEnvelope(mono: Float32Array, n: number, hop: number, signal?: AbortSignal): Promise<Float32Array> {
   const steps = mono.length < n ? 0 : Math.floor((mono.length - n) / hop) + 1;
   const env = new Float32Array(steps);
   const hann = new Float64Array(n);
@@ -94,6 +95,11 @@ export function onsetEnvelope(mono: Float32Array, n: number, hop: number): Float
   let prev = new Float64Array(n / 2);
   let cur = new Float64Array(n / 2);
   for (let t = 0; t < steps; t++) {
+    // This is the long part: let other requests through every few thousand steps (a fraction of a second).
+    if (t % 4096 === 4095) {
+      await new Promise((resolve) => setImmediate(resolve));
+      signal?.throwIfAborted();
+    }
     const at = t * hop;
     for (let i = 0; i < n; i++) {
       re[i] = mono[at + i]! * hann[i]!;
@@ -235,7 +241,7 @@ export async function estimateTempo(pcm: FileHandle, channels: number, sampleRat
   const n = windowFor(sampleRate);
   // The step is a whole number of frames; the envelope's true rate follows from it.
   const hop = Math.round(sampleRate / ENVELOPE_RATE);
-  const found = tempoOf(onsetEnvelope(mono, n, hop));
+  const found = tempoOf(await onsetEnvelope(mono, n, hop, signal));
   if (!found || found.confidence < MIN_CONFIDENCE) return null;
   const bpm = (60 * sampleRate) / (found.period * hop);
   if (!(bpm >= BPM_MIN && bpm <= BPM_MAX)) return null;

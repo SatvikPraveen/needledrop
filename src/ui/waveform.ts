@@ -6,6 +6,7 @@
  * edge and the number of frames per CSS pixel; everything drawn or picked goes
  * through xToFrame / frameToX, so what the pointer selects is the frame under it.
  */
+import { beatFrame, beatPeriod, firstBeatFrom, nearestBeat, startsBar, type BeatGrid } from '../../shared/beats.ts';
 import { formatTime } from '../../shared/time.ts';
 
 export interface Selection {
@@ -33,6 +34,10 @@ interface Peaks {
 
 const RULER = 22;
 const EDGE_GRAB = 7;
+/** An edge dragged within this many CSS pixels of a beat takes the beat's frame, when snapping is on. */
+const BEAT_SNAP_PX = 8;
+/** Beat lines closer together than this are not drawn. */
+const MIN_BEAT_PX = 7;
 /** Closest zoom: this many CSS pixels per frame. */
 const MAX_PX_PER_FRAME = 16;
 const TICK_STEPS = [0.0001, 0.0002, 0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600];
@@ -49,6 +54,8 @@ export class Waveform {
   private fpp = 1;
   /** Vertical magnification of the detail view, for reading quiet passages. Drawing only. */
   private gain = 1;
+  private grid: BeatGrid | null = null;
+  private snapToBeats = false;
   private detailPeaks: Peaks | null = null;
   private overviewPeaks: Peaks | null = null;
   private detailAbort: AbortController | null = null;
@@ -102,6 +109,13 @@ export class Waveform {
   }
 
   /** Move the playhead; with `follow`, page the view when it leaves the visible range. */
+  /** The beat grid to draw, and whether a dragged edge takes the frame of a nearby beat (Alt lets it go free). */
+  setGrid(grid: BeatGrid | null, snap: boolean): void {
+    this.grid = grid;
+    this.snapToBeats = snap;
+    this.draw();
+  }
+
   setPlayhead(frame: number, follow = false): void {
     this.playhead = frame;
     if (follow) {
@@ -179,6 +193,37 @@ export class Waveform {
   /** The frame boundary nearest a CSS x position, for placing an edge between two frames. */
   private xToBoundary(x: number): number {
     return Math.max(0, Math.min(this.frames, Math.round(this.left + x * this.fpp)));
+  }
+
+  /** The boundary for a dragged edge: the frame of a beat when one is near and snapping is on, the boundary under the pointer otherwise. */
+  private dragBoundary(x: number, free: boolean): number {
+    const f = this.xToBoundary(x);
+    if (!this.grid || !this.snapToBeats || free) return f;
+    const beat = beatFrame(this.grid, this.rate, nearestBeat(this.grid, this.rate, f));
+    return beat >= 0 && beat <= this.frames && Math.abs(this.frameToX(beat) - x) <= BEAT_SNAP_PX ? beat : f;
+  }
+
+  /** Lines at the beats, heavier at the first beat of each bar, with bar numbers when there is room. */
+  private drawBeats(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const g = this.grid;
+    if (!g) return;
+    const beatPx = beatPeriod(g.bpm, this.rate) / this.fpp;
+    const barsOnly = beatPx < MIN_BEAT_PX;
+    if (barsOnly && beatPx * g.beatsPerBar < MIN_BEAT_PX) return;
+    const c = this.colors;
+    const last = this.left + w * this.fpp;
+    ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    ctx.textBaseline = 'top';
+    for (let k = firstBeatFrom(g, this.rate, Math.max(0, Math.floor(this.left))); ; k++) {
+      const frame = beatFrame(g, this.rate, k);
+      if (frame > last || frame > this.frames) break;
+      const bar = startsBar(g, k);
+      if (barsOnly && !bar) continue;
+      const x = Math.round(this.frameToX(frame));
+      ctx.fillStyle = bar ? c.ruler : c.mid;
+      ctx.fillRect(x, RULER + 1, 1, h - RULER - 1);
+      if (bar && beatPx * g.beatsPerBar >= 34) ctx.fillText(String(Math.floor(k / g.beatsPerBar) + 1), x + 3, RULER + 3);
+    }
   }
 
   private resized(): void {
@@ -281,6 +326,8 @@ export class Waveform {
     ctx.moveTo(0, Math.round(mid) + 0.5);
     ctx.lineTo(w, Math.round(mid) + 0.5);
     ctx.stroke();
+
+    this.drawBeats(ctx, w, h);
 
     const p = this.detailPeaks;
     if (p) {
@@ -430,9 +477,9 @@ export class Waveform {
       if (Math.min(ds, de) > EDGE_GRAB) return null;
       return ds <= de ? 'start' : 'end';
     };
-    const moveEdge = (edge: 'start' | 'end', x: number) => {
+    const moveEdge = (edge: 'start' | 'end', x: number, free: boolean) => {
       if (!this.sel) return;
-      const f = this.xToBoundary(x);
+      const f = this.dragBoundary(x, free);
       if (edge === 'start') this.o.onSelect({ start: Math.min(f, this.sel.end - 1), end: this.sel.end });
       else this.o.onSelect({ start: this.sel.start, end: Math.max(f, this.sel.start + 1) });
     };
@@ -446,11 +493,11 @@ export class Waveform {
         const f = this.xToBoundary(x);
         const edge = Math.abs(f - this.sel.start) <= Math.abs(f - this.sel.end) ? 'start' : 'end';
         drag = { kind: edge };
-        moveEdge(edge, x);
+        moveEdge(edge, x, ev.altKey);
         return;
       }
       const edge = edgeAt(x);
-      drag = edge ? { kind: edge } : { kind: 'new', anchor: this.xToBoundary(x), x0: x, moved: false };
+      drag = edge ? { kind: edge } : { kind: 'new', anchor: this.dragBoundary(x, ev.altKey), x0: x, moved: false };
     });
     el.addEventListener('pointermove', (ev) => {
       const x = localX(ev);
@@ -462,11 +509,11 @@ export class Waveform {
       if (drag.kind === 'new') {
         if (!drag.moved && Math.abs(x - drag.x0) < 3) return;
         drag.moved = true;
-        const f = this.xToBoundary(x);
+        const f = this.dragBoundary(x, ev.altKey);
         const start = Math.min(drag.anchor, f);
         const end = Math.max(drag.anchor, f);
         if (end > start) this.o.onSelect({ start, end });
-      } else moveEdge(drag.kind, x);
+      } else moveEdge(drag.kind, x, ev.altKey);
     });
     const finish = (ev: PointerEvent) => {
       if (!drag) return;

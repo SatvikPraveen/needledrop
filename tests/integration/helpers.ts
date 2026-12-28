@@ -168,3 +168,30 @@ export async function pcm(rig: Rig, id: string, start: number, end: number): Pro
   if (!res.ok) throw new Error(await res.text());
   return new Float32Array(await res.arrayBuffer());
 }
+
+/**
+ * A mono 16-bit file of `seconds` holding a click (a short burst of decaying noise) every beat at
+ * `bpm`, the first at frame `first`, over very quiet noise.
+ */
+export function clickWav(sampleRate: number, seconds: number, bpm: number, first: number): Buffer {
+  const frames = Math.round(sampleRate * seconds);
+  const out = new Float32Array(frames);
+  // mulberry32: a small generator without a short cycle.
+  let seed = 2026;
+  const rand = () => {
+    let t = (seed += 0x6d2b79f5);
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 2147483648 - 1;
+  };
+  for (let i = 0; i < frames; i++) out[i] = 0.005 * rand();
+  const period = (sampleRate * 60) / bpm;
+  for (let k = 0; ; k++) {
+    const at = Math.round(first + k * period);
+    if (at >= frames) break;
+    for (let i = 0; i < 400 && at + i < frames; i++) out[at + i]! += 0.8 * rand() * Math.exp(-i / 60);
+  }
+  const data = Buffer.alloc(frames * 2);
+  for (let i = 0; i < frames; i++) data.writeInt16LE(Math.round(Math.max(-1, Math.min(1, out[i]!)) * 32767), i * 2);
+  return wavFile(data, sampleRate, 1, 16);
+}

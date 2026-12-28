@@ -2,6 +2,7 @@
 import { api, API_BASE, ApiError, HOSTED, Unreachable } from '../api.ts';
 import { Player } from '../player.ts';
 import { COOKIE_BROWSERS, FORMATS, FORMAT_IDS, LOUDNESS_MAX, LOUDNESS_MIN, MAX_PREVIEW_SECONDS, type CookieBrowser, type ExportResult, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
+import { beatFrame, beatPeriod, BEATS_PER_BAR_MAX, BPM_MAX, BPM_MIN, nearestBeat, type BeatGrid } from '../../shared/beats.ts';
 import { formatTime, formatTimeForName, parseTime, usToFrame } from '../../shared/time.ts';
 import { append, bytes, channelsLabel, clear, count, h, loudnessOf, saveBlob } from './dom.ts';
 import { mountMix } from './mix.ts';
@@ -112,8 +113,42 @@ export async function mount(root: HTMLElement): Promise<void> {
       { class: 'edge-tools' },
       h('button', { type: 'button', class: 'small', title: `Set the ${edge} to the playhead (${edge === 'start' ? 'I' : 'O'})`, onclick: () => setEdgeToPlayhead(edge) }, 'At playhead'),
       h('button', { type: 'button', class: 'small', title: 'Move to the nearest point where the wave crosses zero, which avoids a click', onclick: () => void snapZero(edge) }, 'Zero crossing'),
+      h('button', { type: 'button', class: 'small', title: 'Move to the nearest beat of the grid below', 'aria-label': `Move the ${edge} to the nearest beat`, onclick: () => snapBeat(edge) }, 'Nearest beat'),
       h('button', { type: 'button', class: 'small', title: 'Zoom in on this edge', onclick: () => sel && wave.zoomToFrame(edge === 'start' ? sel.start : sel.end) }, 'Zoom here'),
     );
+
+  // ---- tempo ----
+  const bpmInput = h('input', { type: 'number', id: 'bpm', min: BPM_MIN, max: BPM_MAX, step: 0.01, placeholder: 'none', 'aria-label': 'Tempo in beats per minute' });
+  const anchorInput = h('input', { type: 'text', id: 'bar-one', class: 'time', inputmode: 'decimal', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Time of the first beat of a bar' });
+  const perBarInput = h('input', { type: 'number', id: 'beats-per-bar', min: 1, max: BEATS_PER_BAR_MAX, step: 1, value: 4, 'aria-label': 'Beats in a bar' });
+  const snapBox = h('input', { type: 'checkbox', id: 'snap-beats', checked: true });
+  const detectButton = h('button', { type: 'button', title: 'Estimate the tempo of the selected range from where its notes and drum hits begin', onclick: () => void detectTempo() }, 'Detect tempo');
+  const tempoStatus = h('div', { class: 'status', role: 'status', 'aria-live': 'polite' });
+  const tempoPanel = h(
+    'div',
+    { class: 'tempo' },
+    h('h3', {}, 'Tempo and beats'),
+    h(
+      'div',
+      { class: 'tempo-row' },
+      detectButton,
+      h('label', { class: 'tempo-field' }, h('span', {}, 'Tempo (BPM)'), bpmInput),
+      h('label', { class: 'tempo-field' }, h('span', {}, 'A bar starts at'), anchorInput),
+      h('label', { class: 'tempo-field narrow' }, h('span', {}, 'Beats per bar'), perBarInput),
+      h('label', { class: 'check', for: 'snap-beats' }, snapBox, 'Snap to beats'),
+    ),
+    h(
+      'div',
+      { class: 'edge-tools' },
+      h('button', { type: 'button', class: 'small', title: 'The beat was found at half its speed: double the tempo', onclick: () => scaleTempo(2) }, 'Tempo ×2'),
+      h('button', { type: 'button', class: 'small', title: 'The beat was found at twice its speed: halve the tempo', onclick: () => scaleTempo(0.5) }, 'Tempo ÷2'),
+      h('button', { type: 'button', class: 'small', title: 'Put the first beat of a bar on the start of the selection', onclick: () => anchorAtStart() }, 'Bar starts at selection start'),
+      ...[1, 2, 4, 8].map((n) => h('button', { type: 'button', class: 'small', title: `Make the selection ${n} ${n === 1 ? 'bar' : 'bars'} long from its start`, 'aria-label': `Make the selection ${n} ${n === 1 ? 'bar' : 'bars'} long`, onclick: () => setBars(n) }, `${n} ${n === 1 ? 'bar' : 'bars'}`)),
+      h('button', { type: 'button', class: 'small', title: 'Remove the beat grid from this source', onclick: () => void applyGrid(null, 'The beat grid was removed.') }, 'Clear grid'),
+    ),
+    h('p', { class: 'hint' }, 'A beat grid is an aid for placing edges. It assumes one steady tempo: check its lines against the wave, and type the tempo if you know it. With “Snap to beats”, a dragged edge takes the frame of a beat it comes near; hold Alt to place it freely.'),
+    tempoStatus,
+  );
 
   const formatSelect = h('select', { id: 'format' }, ...FORMAT_IDS.map((f) => h('option', { value: f }, FORMATS[f].label)));
   const qualitySelect = h('select', { id: 'quality' });
@@ -163,6 +198,7 @@ export async function mount(root: HTMLElement): Promise<void> {
       h('div', { class: 'edge' }, h('label', { for: 'length' }, 'Length'), lengthInput, h('p', { class: 'hint' }, 'Changing the length moves the end.')),
     ),
     exact,
+    tempoPanel,
     h(
       'div',
       { class: 'row' },
@@ -417,6 +453,8 @@ export async function mount(root: HTMLElement): Promise<void> {
     formatSelect.value = m.lossless ? 'flac' : 'mp3';
     fillQualities();
     wave.setSource(info.frames, m.sampleRate);
+    showGrid();
+    say(tempoStatus, '');
     showGain(1);
     setSelection({ start: 0, end: info.frames });
     showPlayhead(0);
@@ -507,6 +545,145 @@ export async function mount(root: HTMLElement): Promise<void> {
     say(editorStatus, '');
     if (edge === 'start') setSelection({ start: Math.max(0, Math.min(frame, sel.end - 1)), end: sel.end });
     else setSelection({ start: sel.start, end: Math.min(source.frames, Math.max(frame, sel.start + 1)) });
+  }
+
+  // ---- tempo and beats ----
+  /** Show the source's grid in the fields and on the wave. */
+  function showGrid(): void {
+    const g = source?.grid ?? null;
+    bpmInput.value = g ? String(Math.round(g.bpm * 100) / 100) : '';
+    anchorInput.value = g && source ? formatTime(g.anchor, rate()) : '';
+    perBarInput.value = String(g?.beatsPerBar ?? 4);
+    for (const el of [bpmInput, anchorInput, perBarInput]) el.removeAttribute('aria-invalid');
+    wave.setGrid(g, snapBox.checked);
+  }
+
+  /** Keep a grid with the open source (null removes it) and say `text` when it is kept. */
+  async function applyGrid(grid: BeatGrid | null, text: string): Promise<void> {
+    if (!source) return;
+    const id = source.id;
+    try {
+      const info = await api.setGrid(id, grid);
+      if (source?.id !== id) return;
+      source = info;
+      showGrid();
+      say(tempoStatus, text);
+    } catch (err) {
+      say(tempoStatus, message(err), 'error');
+    }
+  }
+
+  const NO_GRID = 'There is no beat grid yet: press “Detect tempo”, or type a tempo.';
+
+  async function detectTempo(): Promise<void> {
+    if (!source || !sel) return;
+    const id = source.id;
+    const r = rate();
+    detectButton.disabled = true;
+    say(tempoStatus, 'Listening for the beat…');
+    try {
+      const found = await api.tempo(id, sel.start, sel.end);
+      if (source?.id !== id) return;
+      const span = `${formatTime(found.start, r)} to ${formatTime(found.end, r)}`;
+      if (!found.estimate) {
+        say(tempoStatus, `No steady beat was found in ${span}. Select a stretch of at least a few seconds with a regular pulse, or type the tempo.`, 'error');
+        return;
+      }
+      const e = found.estimate;
+      const sure = e.confidence >= 0.5 ? 'The pulse is clear' : e.confidence >= 0.2 ? 'The pulse is fairly clear' : 'The pulse is faint, so check this carefully';
+      await applyGrid(
+        { bpm: e.bpm, anchor: e.anchor, beatsPerBar: source.grid?.beatsPerBar ?? 4 },
+        `Estimated ${e.bpm.toFixed(2)} BPM from ${span}. ${sure} (regularity ${e.confidence.toFixed(2)} of 1). Which beat starts a bar is not detected: set it with “Bar starts at selection start”. If the lines fall on every second beat, or between beats, use ×2 or ÷2.`,
+      );
+    } catch (err) {
+      say(tempoStatus, message(err), 'error');
+    } finally {
+      detectButton.disabled = false;
+    }
+  }
+
+  /** Read the three grid fields and keep what they say. An empty tempo removes the grid. */
+  function commitGrid(): void {
+    if (!source) return;
+    for (const el of [bpmInput, anchorInput, perBarInput]) el.removeAttribute('aria-invalid');
+    if (bpmInput.value.trim() === '' && bpmInput.validity.valid) {
+      if (source.grid) void applyGrid(null, 'The beat grid was removed.');
+      return;
+    }
+    const bpm = Number(bpmInput.value);
+    if (!(bpm >= BPM_MIN && bpm <= BPM_MAX)) {
+      bpmInput.setAttribute('aria-invalid', 'true');
+      say(tempoStatus, `The tempo must be between ${BPM_MIN} and ${BPM_MAX} beats per minute.`, 'error');
+      return;
+    }
+    const perBar = Number(perBarInput.value);
+    if (!(Number.isInteger(perBar) && perBar >= 1 && perBar <= BEATS_PER_BAR_MAX)) {
+      perBarInput.setAttribute('aria-invalid', 'true');
+      say(tempoStatus, `A bar has between 1 and ${BEATS_PER_BAR_MAX} beats.`, 'error');
+      return;
+    }
+    let anchor = source.grid?.anchor ?? sel?.start ?? 0;
+    if (anchorInput.value.trim() !== '') {
+      const us = parseTime(anchorInput.value);
+      const frame = us === null ? -1 : usToFrame(us, rate());
+      if (frame < 0 || frame > source.frames) {
+        anchorInput.setAttribute('aria-invalid', 'true');
+        say(tempoStatus, `“${anchorInput.value}” is not a time in this source. Write it like 0:12, 0:12.250, 12.25 or 250ms.`, 'error');
+        return;
+      }
+      anchor = frame;
+    }
+    void applyGrid({ bpm, anchor, beatsPerBar: perBar }, `The grid is ${bpm} BPM with a bar starting at ${formatTime(anchor, rate())}.`);
+  }
+  for (const el of [bpmInput, anchorInput, perBarInput]) {
+    el.addEventListener('change', commitGrid);
+    el.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter') return;
+      ev.preventDefault();
+      commitGrid();
+    });
+  }
+  snapBox.addEventListener('change', () => wave.setGrid(source?.grid ?? null, snapBox.checked));
+
+  function scaleTempo(factor: number): void {
+    const g = source?.grid;
+    if (!g) return say(tempoStatus, NO_GRID, 'error');
+    const bpm = g.bpm * factor;
+    if (!(bpm >= BPM_MIN && bpm <= BPM_MAX)) return say(tempoStatus, `That would be ${bpm.toFixed(2)} BPM; the tempo must be between ${BPM_MIN} and ${BPM_MAX}.`, 'error');
+    void applyGrid({ ...g, bpm }, `The tempo is now ${bpm.toFixed(2)} BPM.`);
+  }
+
+  function anchorAtStart(): void {
+    if (!source || !sel) return;
+    const g = source.grid;
+    if (!g) return say(tempoStatus, NO_GRID, 'error');
+    void applyGrid({ ...g, anchor: sel.start }, `A bar now starts at ${formatTime(sel.start, rate())}, the start of the selection.`);
+  }
+
+  function snapBeat(edge: 'start' | 'end'): void {
+    if (!source || !sel) return;
+    const g = source.grid;
+    if (!g) return say(editorStatus, NO_GRID, 'error');
+    const r = rate();
+    const at = edge === 'start' ? sel.start : sel.end;
+    const frame = Math.max(0, Math.min(source.frames, beatFrame(g, r, nearestBeat(g, r, at))));
+    if (edge === 'start') setSelection({ start: Math.min(frame, sel.end - 1), end: sel.end });
+    else setSelection({ start: sel.start, end: Math.max(frame, sel.start + 1) });
+    say(editorStatus, `The ${edge} is on the beat at ${formatTime(frame, r)}, ${count(Math.abs(frame - at))} frames from where it was.`);
+  }
+
+  /** Make the selection `bars` bars long from its start: to the beat that many bars on when the start is on a beat, by length otherwise. */
+  function setBars(bars: number): void {
+    if (!source || !sel) return;
+    const g = source.grid;
+    if (!g) return say(tempoStatus, NO_GRID, 'error');
+    const r = rate();
+    const k = nearestBeat(g, r, sel.start);
+    const onBeat = beatFrame(g, r, k) === sel.start;
+    const end = onBeat ? beatFrame(g, r, k + bars * g.beatsPerBar) : Math.round(sel.start + bars * g.beatsPerBar * beatPeriod(g.bpm, r));
+    if (end > source.frames) return say(tempoStatus, `${bars} ${bars === 1 ? 'bar' : 'bars'} from the start of the selection would end after the source does.`, 'error');
+    setSelection({ start: sel.start, end });
+    say(tempoStatus, `The selection is ${bars} ${bars === 1 ? 'bar' : 'bars'} (${bars * g.beatsPerBar} beats) long${onBeat ? ', from beat to beat' : '; its start is not on a beat'}.`);
   }
 
   function setEdgeToPlayhead(edge: 'start' | 'end'): void {

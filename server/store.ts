@@ -7,10 +7,11 @@
  */
 import { randomBytes } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, open, readdir, readFile, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
+import { checkGrid } from '../shared/beats.ts';
 import type { CookieBrowser, MediaFacts, SourceInfo } from '../shared/protocol.ts';
 import { writePeaks } from './pcm.ts';
 import { lastLine, run } from './run.ts';
@@ -102,6 +103,8 @@ export class Store {
       try {
         const info = JSON.parse(await readFile(path.join(dir, 'meta.json'), 'utf8')) as SourceInfo;
         if (info.id !== name || info.state !== 'ready' || !/^[a-f0-9]{16}$/.test(name)) throw new Error('not a finished source');
+        // Sources loaded before beat grids existed have none.
+        info.grid ??= null;
         this.entries.set(name, { info, dir, abort: new AbortController(), handles: null });
       } catch {
         await rm(dir, { recursive: true, force: true });
@@ -147,6 +150,25 @@ export class Store {
     return { info: e.info, media: e.info.media, dir: e.dir, ...handles };
   }
 
+  /** Keep a beat grid with a ready source, or remove it with null. */
+  async setGrid(id: string, body: unknown): Promise<SourceInfo> {
+    const e = this.entries.get(id);
+    if (!e) throw new UserError('No such source.', 404);
+    if (e.info.state !== 'ready') throw new UserError('This source is not ready yet.', 409);
+    let grid;
+    try {
+      grid = checkGrid(body, e.info.frames);
+    } catch (err) {
+      throw new UserError((err as Error).message);
+    }
+    const info = { ...e.info, grid };
+    const tmp = path.join(e.dir, `meta.json.${randomBytes(4).toString('hex')}`);
+    await writeFile(tmp, JSON.stringify(info, null, 2));
+    await rename(tmp, path.join(e.dir, 'meta.json'));
+    e.info = info;
+    return info;
+  }
+
   async remove(id: string): Promise<void> {
     const e = this.entries.get(id);
     if (!e) throw new UserError('No such source.', 404);
@@ -180,6 +202,7 @@ export class Store {
       media: null,
       frames: 0,
       diskBytes: 0,
+      grid: null,
     };
     const entry: Entry = { info, dir, abort: new AbortController(), handles: null };
     this.entries.set(id, entry);

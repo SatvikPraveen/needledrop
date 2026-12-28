@@ -38,6 +38,29 @@ export interface SourceInfo {
   diskBytes: number;
   /** The beat grid kept with this source, or null. */
   grid: BeatGrid | null;
+  /** Ranges saved by name, to come back to. */
+  ranges: SavedRange[];
+}
+
+/** A named range of a source. */
+export interface SavedRange {
+  /** Chosen by the page; unique within the source. */
+  id: string;
+  name: string;
+  /** First frame, and one past the last. */
+  start: number;
+  end: number;
+}
+
+export const MAX_SAVED_RANGES = 200;
+/** Longest name of a saved range or a saved mix. */
+export const MAX_NAME_LENGTH = 80;
+
+/** A name as it is kept: trimmed, with runs of white space as one space. Null when nothing is left or it is too long. */
+export function cleanName(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const name = v.replace(/\s+/g, ' ').trim();
+  return name.length >= 1 && name.length <= MAX_NAME_LENGTH ? name : null;
 }
 
 /** What estimating the tempo of a stretch found. */

@@ -17,7 +17,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
-import { FORMATS, type FormatId } from '../shared/protocol.ts';
+import { cleanName, FORMATS, MAX_NAME_LENGTH, type FormatId } from '../shared/protocol.ts';
 import {
   clipFrames,
   dbToGain,
@@ -29,6 +29,7 @@ import {
   MAX_FADE_MS,
   MAX_MIX_CLIPS,
   MAX_MIX_SECONDS,
+  MAX_SAVED_MIXES,
   MAX_STRETCH_SECONDS,
   mixLength,
   PAN_MAX,
@@ -45,6 +46,7 @@ import {
   type MixExportRequest,
   type MixExportResult,
   type MixRender,
+  type SavedMix,
 } from '../shared/mix.ts';
 import { msToFrames } from '../shared/time.ts';
 import { encodeChecked, loudnessTargetOf, safeFileName } from './export.ts';
@@ -369,6 +371,8 @@ export class Mixes {
   private readonly tools: Tools;
   private readonly file: string;
   readonly dir: string;
+  /** Mixes saved under a name: one `<id>.json` each, holding the name, the time and the document. */
+  private readonly savedDir: string;
   private doc: MixDoc = EMPTY_MIX;
 
   constructor(dataDir: string, store: Store, tools: Tools) {
@@ -376,11 +380,13 @@ export class Mixes {
     this.tools = tools;
     this.file = path.join(dataDir, 'mix.json');
     this.dir = path.join(dataDir, 'mixes');
+    this.savedDir = path.join(dataDir, 'saved-mixes');
   }
 
   /** Read the saved mix, without the clips whose source is no longer there, and clear unfinished renders. */
   async load(): Promise<void> {
     await mkdir(this.dir, { recursive: true });
+    await mkdir(this.savedDir, { recursive: true });
     for (const name of await readdir(this.dir)) {
       if (name.startsWith('tmp-')) await rm(path.join(this.dir, name), { force: true });
     }
@@ -390,17 +396,79 @@ export class Mixes {
     } catch {
       return;
     }
+    this.doc = this.salvage(saved).doc;
+  }
+
+  /** A stored document as a valid mix: as it is when it holds, else without the clips whose source is gone, else empty. */
+  private salvage(saved: unknown): { doc: MixDoc; dropped: number } {
     try {
-      this.doc = validateMix(saved, this.store);
+      return { doc: validateMix(saved, this.store), dropped: 0 };
     } catch {
       const s = (saved ?? {}) as { clips?: unknown };
-      const clips = (Array.isArray(s.clips) ? s.clips : []).filter((c) => this.store.get((c as MixClip | null)?.sourceId ?? '')?.state === 'ready');
+      const all = Array.isArray(s.clips) ? s.clips : [];
+      const clips = all.filter((c) => this.store.get((c as MixClip | null)?.sourceId ?? '')?.state === 'ready');
       try {
-        this.doc = this.settle({ ...(saved as object), clips } as MixDoc);
+        return { doc: this.settle({ ...(saved as object), clips } as MixDoc), dropped: all.length - clips.length };
       } catch {
-        this.doc = EMPTY_MIX;
+        return { doc: EMPTY_MIX, dropped: all.length };
       }
     }
+  }
+
+  private async readSaved(): Promise<{ id: string; name: string; savedAt: number; mix: unknown }[]> {
+    const found = [];
+    for (const file of await readdir(this.savedDir)) {
+      const m = /^([a-f0-9]{12})\.json$/.exec(file);
+      if (!m) continue;
+      try {
+        const s = JSON.parse(await readFile(path.join(this.savedDir, file), 'utf8')) as { name?: unknown; savedAt?: unknown; mix?: unknown };
+        const name = cleanName(s.name);
+        if (name !== null) found.push({ id: m[1]!, name, savedAt: typeof s.savedAt === 'number' ? s.savedAt : 0, mix: s.mix });
+      } catch {
+        // A file that cannot be read is not a saved mix.
+      }
+    }
+    return found;
+  }
+
+  /** The mixes saved under a name, by name. */
+  async listSaved(): Promise<SavedMix[]> {
+    return (await this.readSaved())
+      .map((s) => ({ id: s.id, name: s.name, clips: Array.isArray((s.mix as { clips?: unknown } | null)?.clips) ? (s.mix as { clips: unknown[] }).clips.length : 0, savedAt: s.savedAt }))
+      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  }
+
+  /** Keep a mix under a name. A mix already saved under that name (letter case aside) is replaced. */
+  async saveAs(body: unknown): Promise<SavedMix> {
+    const b = (body ?? {}) as { name?: unknown; mix?: unknown };
+    const name = cleanName(b.name);
+    if (name === null) throw new UserError(`A saved mix needs a name of 1 to ${MAX_NAME_LENGTH} characters.`);
+    const doc = validateMix(b.mix, this.store);
+    if (doc.clips.length === 0) throw new UserError('The mix is empty: there is nothing to save.');
+    const all = await this.readSaved();
+    const same = all.find((s) => s.name.toLowerCase() === name.toLowerCase());
+    if (!same && all.length >= MAX_SAVED_MIXES) throw new UserError(`At most ${MAX_SAVED_MIXES} mixes can be saved. Delete one first.`);
+    const id = same?.id ?? randomBytes(6).toString('hex');
+    const savedAt = Date.now();
+    const file = path.join(this.savedDir, `${id}.json`);
+    const tmp = `${file}.${randomBytes(4).toString('hex')}`;
+    await writeFile(tmp, JSON.stringify({ name, savedAt, mix: doc }));
+    await rename(tmp, file);
+    return { id, name, clips: doc.clips.length, savedAt };
+  }
+
+  /** Make a saved mix the one being worked on. Clips whose source is gone are left out, and counted. */
+  async loadSaved(id: string): Promise<{ mix: MixDoc; name: string; dropped: number }> {
+    const found = (await this.readSaved()).find((s) => s.id === id);
+    if (!found) throw new UserError('No such saved mix.', 404);
+    const { doc, dropped } = this.salvage(found.mix);
+    await this.write(doc);
+    return { mix: doc, name: found.name, dropped };
+  }
+
+  async deleteSaved(id: string): Promise<void> {
+    if (!(await this.readSaved()).some((s) => s.id === id)) throw new UserError('No such saved mix.', 404);
+    await rm(path.join(this.savedDir, `${id}.json`), { force: true });
   }
 
   get(): MixDoc {

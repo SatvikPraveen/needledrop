@@ -109,6 +109,17 @@ export interface MixRender {
   clips: MixClipReport[];
 }
 
+/** A mix saved under a name, as listed. */
+export interface SavedMix {
+  id: string;
+  name: string;
+  clips: number;
+  /** When it was saved, in milliseconds since 1970. */
+  savedAt: number;
+}
+
+export const MAX_SAVED_MIXES = 100;
+
 /** Loudness of each clip as it sounds in the mix: alone, with its gain, fades and pan, in the mix's channels. */
 export interface ClipLoudness {
   id: string;

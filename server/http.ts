@@ -187,6 +187,18 @@ export async function startApp(opts: AppOptions): Promise<App> {
       }
       return;
     }
+    if (parts[1] === 'saved') {
+      if (parts.length === 2 && method === 'GET') return json(res, 200, await mixes.listSaved());
+      if (parts.length === 2 && method === 'POST') return json(res, 201, await mixes.saveAs(await readJson(req)));
+      const sid = parts[2] ?? '';
+      if (!/^[a-f0-9]{12}$/.test(sid)) throw new UserError('Not found.', 404);
+      if (parts.length === 4 && parts[3] === 'load' && method === 'POST') return json(res, 200, await mixes.loadSaved(sid));
+      if (parts.length === 3 && method === 'DELETE') {
+        await mixes.deleteSaved(sid);
+        return json(res, 200, { ok: true });
+      }
+      throw new UserError('Not found.', 404);
+    }
     if (parts.length === 2 && parts[1] === 'loudness' && method === 'POST') {
       return json(res, 200, await mixes.clipLoudness(await readJson(req), abortOnClose(res)));
     }
@@ -262,6 +274,10 @@ export async function startApp(opts: AppOptions): Promise<App> {
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': peaks.byteLength, 'cache-control': 'no-store' });
       res.end(Buffer.from(peaks.buffer));
       return;
+    }
+
+    if (parts.length === 3 && parts[2] === 'ranges' && method === 'PUT') {
+      return json(res, 200, await store.setRanges(id, await readJson(req)));
     }
 
     if (parts.length === 3 && parts[2] === 'grid' && method === 'PUT') {

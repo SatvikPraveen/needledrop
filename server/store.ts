@@ -12,7 +12,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
 import { checkGrid } from '../shared/beats.ts';
-import type { CookieBrowser, MediaFacts, SourceInfo } from '../shared/protocol.ts';
+import { cleanName, MAX_NAME_LENGTH, MAX_SAVED_RANGES, type CookieBrowser, type MediaFacts, type SavedRange, type SourceInfo } from '../shared/protocol.ts';
 import { writePeaks } from './pcm.ts';
 import { lastLine, run } from './run.ts';
 import type { Tools } from './tools.ts';
@@ -105,6 +105,7 @@ export class Store {
         if (info.id !== name || info.state !== 'ready' || !/^[a-f0-9]{16}$/.test(name)) throw new Error('not a finished source');
         // Sources loaded before beat grids existed have none.
         info.grid ??= null;
+        info.ranges ??= [];
         this.entries.set(name, { info, dir, abort: new AbortController(), handles: null });
       } catch {
         await rm(dir, { recursive: true, force: true });
@@ -161,7 +162,37 @@ export class Store {
     } catch (err) {
       throw new UserError((err as Error).message);
     }
-    const info = { ...e.info, grid };
+    return this.keep(e, { ...e.info, grid });
+  }
+
+  /** Replace the saved ranges of a ready source with the list given. */
+  async setRanges(id: string, body: unknown): Promise<SourceInfo> {
+    const e = this.entries.get(id);
+    if (!e) throw new UserError('No such source.', 404);
+    if (e.info.state !== 'ready') throw new UserError('This source is not ready yet.', 409);
+    if (!Array.isArray(body)) throw new UserError('The saved ranges must be a list.');
+    if (body.length > MAX_SAVED_RANGES) throw new UserError(`A source keeps at most ${MAX_SAVED_RANGES} saved ranges.`);
+    const ranges: SavedRange[] = [];
+    const ids = new Set<string>();
+    for (const raw of body as unknown[]) {
+      const r = (raw ?? {}) as Record<string, unknown>;
+      const rid = r['id'];
+      if (typeof rid !== 'string' || !/^[a-z0-9]{1,24}$/.test(rid) || ids.has(rid)) throw new UserError('Each saved range needs its own short id.');
+      ids.add(rid);
+      const name = cleanName(r['name']);
+      if (name === null) throw new UserError(`A saved range needs a name of 1 to ${MAX_NAME_LENGTH} characters.`);
+      const start = r['start'];
+      const end = r['end'];
+      if (typeof start !== 'number' || typeof end !== 'number' || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || !(start >= 0 && start < end && end <= e.info.frames)) {
+        throw new UserError(`“${name}” must satisfy 0 <= start < end <= ${e.info.frames} (in frames).`);
+      }
+      ranges.push({ id: rid, name, start, end });
+    }
+    return this.keep(e, { ...e.info, ranges });
+  }
+
+  /** Write a ready source's facts (by rename, so a crash leaves the old ones) and use them from now on. */
+  private async keep(e: Entry, info: SourceInfo): Promise<SourceInfo> {
     const tmp = path.join(e.dir, `meta.json.${randomBytes(4).toString('hex')}`);
     await writeFile(tmp, JSON.stringify(info, null, 2));
     await rename(tmp, path.join(e.dir, 'meta.json'));
@@ -203,6 +234,7 @@ export class Store {
       frames: 0,
       diskBytes: 0,
       grid: null,
+      ranges: [],
     };
     const entry: Entry = { info, dir, abort: new AbortController(), handles: null };
     this.entries.set(id, entry);

@@ -107,11 +107,15 @@ set it to the origin of your own deployment.
    "After previous" starts a clip on the frame where the one before it ends.
 3. **Blend them.** Each clip has a gain in dB, a fade in and a fade out. "Crossfade with previous"
    overlaps a clip with the one before it by the crossfade length and sets the two fades to match.
-4. **Listen.** "Play mix" plays the mix as the server renders it, which is what an export will hold.
-5. **Export.** Same formats as a single sample, and the same check of the written file.
+4. **Shape them.** "Pan" moves a clip left (−100) or right (100); "Reverse" plays it backwards.
+   "Split at playhead" cuts a clip in two where the playhead is (click the ruler above the clips to
+   place it). "Match clip loudness" changes the gain of the other clips so that each is as loud as
+   the picked one. Undo and Redo (Ctrl/⌘+Z, Ctrl/⌘+Shift+Z) step through the changes of this visit.
+5. **Listen.** "Play mix" plays the mix as the server renders it, which is what an export will hold.
+6. **Export.** Same formats as a single sample, and the same check of the written file.
 
 What the mix is, exactly: each output sample is the sum, computed in double precision, of
-*source sample × clip gain × fade × mix gain* over the clips that cover that frame, rounded once
+*source sample × clip gain × fade × pan × mix gain* over the clips that cover that frame, rounded once
 to a 32-bit float. So a mix of one clip at 0 dB without fades is the cut itself, bit for bit, and
 two clips that do not overlap are those frames one after the other. Fades are raised-cosine; two
 equal fades crossing keep the level steady.
@@ -120,6 +124,18 @@ equal fades crossing keep the level steady.
   highest sample and counts the samples above full scale. "Avoid clipping" (on by default) lowers
   the whole mix, only when needed and only as far as −0.1 dBFS, and the result says by how much.
   With it off, a 32-bit float WAV keeps such samples; any other format clips them, with a warning.
+- **Loudness.** Every rendered mix and every exported sample reports its integrated loudness in
+  LUFS, as ffmpeg's EBU R128 meter measures it (to 0.1; audio shorter than 0.4 s has none). A
+  "Loudness target" (−14 is common for streaming, −16 for podcasts, −23 for broadcast) is reached
+  with one gain for the whole of it, never a compressor, and what came out is measured again. For a
+  sample the gain stops where the highest sample would pass −0.1 dBFS; for a mix "Avoid clipping"
+  takes back what would not fit. Either way the result says what happened.
+- **Pan.** A balance: the side the sound moves towards stays exactly as it is and the other falls
+  in a straight line to silence, so pan 0 changes nothing and panning never raises the level. A
+  panned clip makes the mix stereo.
+- **Reverse and split.** A reversed clip holds the same samples from last to first. The two halves
+  of a split clip hold the same frames as before (for a resampled clip each half is resampled on
+  its own, and the page says so).
 - **Sample rates.** The mix has the sample rate of one of its sources (your choice when they
   differ). Clips at that rate are used as they are. A clip at another rate is resampled by ffmpeg
   and takes the nearest whole number of frames to its duration; the result card lists each one.

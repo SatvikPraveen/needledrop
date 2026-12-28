@@ -571,6 +571,7 @@ canvas.timeline {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) repeat(4, minmax(0, 1fr)) auto;
   gap: 10px;
+  align-items: end;
   margin: 8px 0;
 }
 
@@ -594,10 +595,13 @@ canvas.timeline {
   font-size: 16px;
 }
 
+.clip-field.check {
+  align-self: center;
+  justify-items: center;
+}
+
 .clip-field.check input {
   width: auto;
-  justify-self: start;
-  margin-top: 8px;
 }
 
 .mix-head {
@@ -628,6 +632,10 @@ canvas.timeline {
 
 .mix-settings input[type="number"] {
   width: 96px;
+}
+
+.mix-settings #mix-loudness {
+  width: 130px;
 }
 
 .result ul.resampled {

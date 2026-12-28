@@ -1,7 +1,7 @@
 {
   "name": "needledrop",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "Cut a sample out of a song, exact to one audio sample, and mix samples on a timeline. The work runs on your own machine.",
   "scripts": {

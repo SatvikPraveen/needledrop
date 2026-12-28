@@ -1,5 +1,19 @@
 # Changes
 
+## 0.3.0 — 2026-12-28
+
+Shaping a mix, and loudness.
+
+- Per clip: pan (a balance that leaves the nearer side untouched and never raises the level) and reverse (the
+  same samples, last to first). A panned clip makes the mix stereo.
+- "Split at playhead" cuts a clip in two; the halves hold the same frames as before.
+- Undo and Redo for the mix, by button and by Ctrl/⌘+Z and Ctrl/⌘+Shift+Z, for the changes of one visit.
+- Every exported sample and every rendered mix reports its integrated loudness in LUFS (ffmpeg's EBU R128 meter).
+- A loudness target for a sample export and for the mix: one gain for the whole of it, measured again afterwards.
+  The gain of a sample stops at −0.1 dBFS; in a mix "Avoid clipping" takes back what would not fit.
+- "Match clip loudness" sets the gain of the other clips so that each is as loud as the picked one.
+- Fixed: two requests for the same source arriving together each opened its decoded files, and one pair was never closed.
+
 ## 0.2.0 — 2026-12-27
 
 Mixing.

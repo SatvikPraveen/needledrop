@@ -14,6 +14,9 @@ calls the server on the visitor's machine.
   at 0 dB without fades must stay bit-identical to the cut. ffmpeg only resamples clips at another rate, and
   what it produced is reported. The page never mixes: it plays what the server rendered.
 - Level is measured, never assumed: peak and samples above full scale come from the rendered mix.
+- Loudness is what ffmpeg's EBU R128 meter reports (`server/loudness.ts`), null when there is nothing to measure.
+  A loudness target is one gain for the whole sample or mix, never dynamics processing, and the result is
+  measured again after the gain. Pan 0, no reverse, 0 dB and no target must leave samples bit-identical.
 - Every export is decoded again and compared with what was encoded. Report what was measured, not what is expected.
 - The server listens on 127.0.0.1 only and keeps the Host and Origin checks in `server/http.ts`. CORS is granted
   by exact match to the hosted page's origin (package.json `homepage`) and to nothing else. Never a wildcard.

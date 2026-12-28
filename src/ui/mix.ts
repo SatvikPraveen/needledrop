@@ -301,7 +301,7 @@ export function mountMix(o: MixOptions): MixPanel {
         field('Gain (dB)', number('gain', 'gain in dB', c.gainDb, GAIN_MIN_DB, GAIN_MAX_DB, 0.5, (v) => (c.gainDb = v))),
         field('Fade in (ms)', number('fadein', 'fade in, in ms', c.fadeInMs, 0, MAX_FADE_MS, 1, (v) => (c.fadeInMs = v))),
         field('Fade out (ms)', number('fadeout', 'fade out, in ms', c.fadeOutMs, 0, MAX_FADE_MS, 1, (v) => (c.fadeOutMs = v))),
-        field('Pan (−100 left, 100 right)', number('pan', 'pan', c.pan, -PAN_MAX, PAN_MAX, 1, (v) => (c.pan = v))),
+        field('Pan (−100 to 100)', Object.assign(number('pan', 'pan', c.pan, -PAN_MAX, PAN_MAX, 1, (v) => (c.pan = v)), { title: '−100 is left only, 0 leaves both sides as they are, 100 is right only' })),
         h('label', { class: 'clip-field check' }, h('span', {}, 'Reverse'), reverseBox),
       ),
       h(

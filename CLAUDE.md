@@ -13,6 +13,12 @@ calls the server on the visitor's machine.
   double-precision sum of source sample x clip gain x fade x mix gain, rounded once to float. A mix of one clip
   at 0 dB without fades must stay bit-identical to the cut. ffmpeg only resamples clips at another rate, and
   what it produced is reported. The page never mixes: it plays what the server rendered.
+- Speed 1 and pitch 0 take the unchanged path. A changed clip is resampled by ffmpeg (other rate, or pitch
+  read at a shifted whole-number rate) and time-stretched by `server/stretch.ts`, never by ffmpeg's `atempo`
+  (measured: it moves audio 12 to 20 ms and drops its tail). Its length must be exactly `clipFrames`, and the
+  page and the report say that its samples are no longer the source's.
+- A beat grid (`shared/beats.ts`) is an aid and an estimate (`server/tempo.ts`): say so wherever it is shown.
+  Each beat is rounded to a frame from the anchor, never accumulated.
 - Level is measured, never assumed: peak and samples above full scale come from the rendered mix.
 - Loudness is what ffmpeg's EBU R128 meter reports (`server/loudness.ts`), null when there is nothing to measure.
   A loudness target is one gain for the whole sample or mix, never dynamics processing, and the result is

@@ -90,6 +90,22 @@ set it to the origin of your own deployment.
 | Shift-click the wave | move the nearer edge there |
 | Pinch or Ctrl-scroll | zoom at the pointer; scroll sideways to pan |
 
+## Tempo and beats
+
+"Detect tempo" estimates the tempo of the selected range and draws a beat grid on the waveform:
+a line per beat, heavier where a bar starts. With "Snap to beats" a dragged edge takes the frame
+of a beat it comes near (hold Alt to place it freely); "Nearest beat" moves an edge there, and
+"1, 2, 4, 8 bars" set the length of the selection from its start.
+
+The grid is an aid, and an estimate: it assumes one steady tempo. The estimate comes from where
+notes and drum hits begin (an onset envelope every 5 ms), the beat length that envelope repeats
+at, and a refinement against the whole range. On click tracks and synthetic drum patterns it
+finds the tempo within 0.02 BPM and the beats within 6 ms. It can be an octave out (72 found as
+144), or find a related pulse (165 as 110): "Tempo ×2" and "÷2" fix the first, and the tempo can
+always be typed. Which beat starts a bar is not detected: "Bar starts at selection start" sets it.
+Music without a regular pulse gets "no steady beat" rather than a number. The grid is kept with
+the source.
+
 ## Mix
 
 <p align="center">
@@ -110,7 +126,8 @@ set it to the origin of your own deployment.
 4. **Shape them.** "Pan" moves a clip left (−100) or right (100); "Reverse" plays it backwards.
    "Split at playhead" cuts a clip in two where the playhead is (click the ruler above the clips to
    place it). "Match clip loudness" changes the gain of the other clips so that each is as loud as
-   the picked one. Undo and Redo (Ctrl/⌘+Z, Ctrl/⌘+Shift+Z) step through the changes of this visit.
+   the picked one. "Speed" and "Pitch" change how fast and how high a clip plays; "Sync to mix
+   tempo" sets the speed for you. Undo and Redo (Ctrl/⌘+Z, Ctrl/⌘+Shift+Z) step through the changes of this visit.
 5. **Listen.** "Play mix" plays the mix as the server renders it, which is what an export will hold.
 6. **Export.** Same formats as a single sample, and the same check of the written file.
 
@@ -143,7 +160,17 @@ equal fades crossing keep the level steady.
   Sources with more than two channels are not taken.
 - A mix holds up to 64 clips and one hour. It is saved by the server as you change it, so it is
   there when the page is opened again. Deleting a source removes its clips from the mix.
-- No tempo or pitch change: a clip plays at its own speed.
+- **Speed and pitch.** A clip can play at 50 to 200% of its speed with its pitch kept, and be
+  shifted by up to 12 semitones with its length kept. Its length in the mix is exact (the nearest
+  frame to its duration divided by the speed); its samples are new. The speed is changed by
+  time-stretching in the server (WSOLA: 40 ms pieces, overlapped, each placed where the sound
+  continues best), which keeps every sound within about 12 ms of where the speed puts it at
+  speeds near 1. Pitch is shifted by resampling, as a tape played faster would, and the stretch
+  puts the speed back. Sharp attacks can soften or double at speeds far from 100%.
+- **Tempo.** Give the mix a tempo and its timeline shows beat lines from its start; a dragged
+  clip takes the frame of a beat it comes near. "Sync to mix tempo" changes a clip's speed to
+  *mix tempo ÷ source tempo* and moves it so that its beats fall on the mix's. It needs a beat
+  grid on the clip's source (see below).
 
 ## How accurate it is, and why
 
@@ -220,9 +247,10 @@ protected by DRM cannot be loaded. Live streams are not loaded.
 ## Layout
 
 ```
-shared/     time, sample and mix arithmetic, API types (used by server and page)
+shared/     time, sample, mix and beat-grid arithmetic, API types (used by server and page)
 server/     the local server: store.ts (fetch, probe, decode), pcm.ts (frames, peaks, WAV view),
             export.ts (cut, encode, verify), mix.ts (sum clips, resample, keep the mix),
+            loudness.ts (the EBU R128 meter), tempo.ts (tempo estimate), stretch.ts (time-stretch),
             http.ts (routes and guards), main.ts (entry)
 src/        the page: ui/app.ts, ui/waveform.ts, ui/mix.ts, ui/timeline.ts, player.ts,
             mixplayer.ts, api.ts

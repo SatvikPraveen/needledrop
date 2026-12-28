@@ -1,5 +1,18 @@
 # Changes
 
+## 0.4.0 — 2026-12-28
+
+Tempo.
+
+- "Detect tempo" estimates the tempo of a range and keeps a beat grid with the source: tempo, where a bar starts,
+  beats per bar. The waveform draws it; edges snap to it; the selection can be sized in bars. The estimator is
+  written here (onset envelope, autocorrelation, folding), reports a confidence, and answers "no steady beat"
+  rather than guess. ×2 and ÷2 correct an octave error.
+- Per clip in a mix: speed (50 to 200%, pitch kept) and pitch (±12 semitones, length kept). The time-stretch is
+  WSOLA in the server: ffmpeg's `atempo` was measured and moved clicks 12 to 20 ms, even at a ratio of 1.
+- The mix has a tempo: beat lines on its timeline, clips snap to them, and "Sync to mix tempo" sets a clip's
+  speed and position from its source's grid.
+
 ## 0.3.0 — 2026-12-28
 
 Shaping a mix, and loudness.

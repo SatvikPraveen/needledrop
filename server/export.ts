@@ -11,9 +11,10 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { open, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
-import { FORMATS, type ExportRequest, type ExportResult, type ExportVerification, type FormatId, type MediaFacts } from '../shared/protocol.ts';
+import { FORMATS, LOUDNESS_MAX, LOUDNESS_MIN, type ExportRequest, type ExportResult, type ExportVerification, type FormatId, type LoudnessReport, type MediaFacts } from '../shared/protocol.ts';
 import { fadeAt, fadeGain, fitFades } from '../shared/mix.ts';
 import { msToFrames } from '../shared/time.ts';
+import { gainToTarget, measureLoudness, scaleFile } from './loudness.ts';
 import { readFrames } from './pcm.ts';
 import { lastLine, run } from './run.ts';
 import { UserError } from './store.ts';
@@ -62,6 +63,13 @@ export function safeFileName(name: string): string {
   return cleaned.slice(0, 120).trim() || 'sample';
 }
 
+/** A loudness target as sent by the page: absent or null for none. */
+export function loudnessTargetOf(v: unknown): number | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== 'number' || !(v >= LOUDNESS_MIN && v <= LOUDNESS_MAX)) throw new UserError(`A loudness target must be between ${LOUDNESS_MIN} and ${LOUDNESS_MAX} LUFS.`);
+  return v;
+}
+
 export function validateRequest(body: unknown, frames: number): ExportRequest {
   const b = (body ?? {}) as Record<string, unknown>;
   const int = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) ? v : NaN);
@@ -79,7 +87,8 @@ export function validateRequest(body: unknown, frames: number): ExportRequest {
   const fadeInMs = ms(b['fadeInMs']);
   const fadeOutMs = ms(b['fadeOutMs']);
   if (Number.isNaN(fadeInMs) || Number.isNaN(fadeOutMs)) throw new UserError('A fade must be between 0 and 600000 ms.');
-  return { start, end, format, quality, fadeInMs, fadeOutMs, name: safeFileName(typeof b['name'] === 'string' ? b['name'] : 'sample') };
+  const loudnessTarget = loudnessTargetOf(b['loudnessTarget']);
+  return { start, end, format, quality, fadeInMs, fadeOutMs, name: safeFileName(typeof b['name'] === 'string' ? b['name'] : 'sample'), loudnessTarget };
 }
 
 /**
@@ -87,7 +96,8 @@ export function validateRequest(body: unknown, frames: number): ExportRequest {
  * Returns the fade lengths used, in frames: each is cut to fit when the two
  * together are longer than the sample.
  */
-async function writeCut(pcm: FileHandle, channels: number, sampleRate: number, req: ExportRequest, dest: string): Promise<{ fadeIn: number; fadeOut: number }> {
+async function writeCut(pcm: FileHandle, channels: number, sampleRate: number, req: ExportRequest, dest: string): Promise<{ fadeIn: number; fadeOut: number; peak: number }> {
+  let peak = 0;
   const total = req.end - req.start;
   const { fadeIn, fadeOut } = fitFades(total, msToFrames(req.fadeInMs, sampleRate), msToFrames(req.fadeOutMs, sampleRate));
   const out = await open(dest, 'w');
@@ -104,12 +114,16 @@ async function writeCut(pcm: FileHandle, channels: number, sampleRate: number, r
           if (g !== 1) for (let c = 0; c < channels; c++) data[i * channels + c]! *= g;
         }
       }
+      for (let i = 0; i < data.length; i++) {
+        const a = Math.abs(data[i]!);
+        if (a > peak) peak = a;
+      }
       await out.write(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
     }
   } finally {
     await out.close();
   }
-  return { fadeIn, fadeOut };
+  return { fadeIn, fadeOut, peak };
 }
 
 /** Decode `file` and compare it, sample by sample, with the floats in `reference`. */
@@ -247,7 +261,20 @@ export async function exportSample(
   const file = path.join(dir, `${id}.${spec.ext}`);
   try {
     const fades = await writeCut(source.pcm, channels, sampleRate, req, cut);
-    const checked = await encodeChecked(tools, { file: cut, frames: req.end - req.start, sampleRate, channels }, { file, format: req.format, quality: req.quality, title: req.name }, signal);
+    const reference = { file: cut, frames: req.end - req.start, sampleRate, channels };
+    const loudness: LoudnessReport = { lufs: await measureLoudness(tools, reference, signal), peak: fades.peak, target: req.loudnessTarget, gainDb: 0, limited: false, beforeLufs: null };
+    loudness.beforeLufs = loudness.lufs;
+    if (req.loudnessTarget !== null && loudness.lufs !== null) {
+      const { gain, limited } = gainToTarget(loudness.lufs, req.loudnessTarget, fades.peak);
+      loudness.limited = limited;
+      if (gain !== 1) {
+        // One gain for the whole cut; what it gave is measured again, not assumed.
+        loudness.peak = await scaleFile(cut, gain);
+        loudness.gainDb = 20 * Math.log10(gain);
+        loudness.lufs = await measureLoudness(tools, reference, signal);
+      }
+    }
+    const checked = await encodeChecked(tools, reference, { file, format: req.format, quality: req.quality, title: req.name }, signal);
     const result: ExportResult = {
       id,
       filename: `${req.name}.${spec.ext}`,
@@ -261,6 +288,7 @@ export async function exportSample(
       sourceChannels: channels,
       fadeInFrames: fades.fadeIn,
       fadeOutFrames: fades.fadeOut,
+      loudness,
       verification: checked.verification,
     };
     try {

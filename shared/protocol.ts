@@ -122,6 +122,28 @@ export interface ExportRequest {
   fadeOutMs: number;
   /** File name without extension; the server removes characters a file name cannot hold. */
   name: string;
+  /** Bring the sample to this integrated loudness, in LUFS, with one gain for all of it. Null leaves the level as it is. */
+  loudnessTarget: number | null;
+}
+
+/** Quietest and loudest loudness that can be asked for, in LUFS. */
+export const LOUDNESS_MIN = -40;
+export const LOUDNESS_MAX = -5;
+
+/** Loudness and level of the audio given to the encoder, as measured. */
+export interface LoudnessReport {
+  /** Integrated loudness (EBU R128) in LUFS, to one decimal. Null when the audio is shorter than 0.4 s or too quiet to measure. */
+  lufs: number | null;
+  /** Highest absolute sample, full scale = 1. */
+  peak: number;
+  /** The loudness asked for, or null. */
+  target: number | null;
+  /** Gain applied to reach the target, in dB. 0 when nothing was changed. */
+  gainDb: number;
+  /** The gain was held back so that the highest sample stays at −0.1 dBFS. */
+  limited: boolean;
+  /** Loudness before the gain. Equal to `lufs` when nothing was changed. */
+  beforeLufs: number | null;
 }
 
 export interface ExportVerification {
@@ -157,6 +179,7 @@ export interface ExportResult {
   sourceChannels: number;
   fadeInFrames: number;
   fadeOutFrames: number;
+  loudness: LoudnessReport;
   verification: ExportVerification;
 }
 

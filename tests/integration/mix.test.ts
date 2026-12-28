@@ -6,7 +6,7 @@ import { KEPT_MIX_EXPORTS } from '../../server/mix.ts';
 import { readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { startApp } from '../../server/http.ts';
-import { decodeWith, signal, signalWav, startRig, upload, wavData, wavFile, type Rig } from './helpers.ts';
+import { decodeWith, exportOf, pcm, signal, signalWav, startRig, upload, wavData, wavFile, type Rig } from './helpers.ts';
 
 const HOSTED_PAGE = 'https://pages.example';
 const RATE = 44100;
@@ -43,8 +43,9 @@ afterAll(async () => {
 });
 
 let n = 0;
+const pcmOf = (source: SourceInfo, start: number, end: number) => pcm(rig, source.id, start, end);
 const clip = (source: SourceInfo, start: number, end: number, at: number, more: Partial<MixClip> = {}): MixClip => ({ id: `c${n++}`, sourceId: source.id, start, end, at, gainDb: 0, fadeInMs: 0, fadeOutMs: 0, pan: 0, reverse: false, ...more });
-const mix = (clips: MixClip[], more: Partial<MixDoc> = {}): MixDoc => ({ sampleRate: RATE, clips, masterGainDb: 0, avoidClipping: false, ...more });
+const mix = (clips: MixClip[], more: Partial<MixDoc> = {}): MixDoc => ({ sampleRate: RATE, clips, masterGainDb: 0, avoidClipping: false, loudnessTarget: null, ...more });
 const s16 = (frame: number, channel: number) => signal(frame, channel, 16) / 32768;
 
 function send(method: string, path: string, body: unknown, origin = rig.origin): Promise<Response> {
@@ -225,6 +226,124 @@ describe('pan and reverse', () => {
   });
 });
 
+/** A stereo 997 Hz sine of `seconds` whose highest sample is `dbfs` below full scale, as a 24-bit file: it measures `dbfs` LUFS. */
+function sineWav(seconds: number, dbfs: number): Buffer {
+  const frames = Math.round(RATE * seconds);
+  const data = Buffer.alloc(frames * 6);
+  const amp = 10 ** (dbfs / 20) * 8388607;
+  for (let i = 0; i < frames; i++) {
+    const v = Math.round(amp * Math.sin((2 * Math.PI * 997 * i) / RATE));
+    data.writeIntLE(v, i * 6, 3);
+    data.writeIntLE(v, i * 6 + 3, 3);
+  }
+  return wavFile(data, RATE, 2, 24);
+}
+
+describe('loudness', () => {
+  let quiet: SourceInfo;
+  let louder: SourceInfo;
+  beforeAll(async () => {
+    quiet = await upload(rig, 'quiet.wav', sineWav(3, -23));
+    louder = await upload(rig, 'louder.wav', sineWav(3, -17));
+  });
+
+  it('a mix reports the loudness the meter finds: a sine at −23 dBFS on both sides is −23 LUFS', async () => {
+    const { render } = await preview(mix([clip(quiet, 0, RATE * 3, 0)]));
+    expect(render).toMatchObject({ lufs: -23, loudnessTarget: null, loudnessGainDb: 0, protectionGainDb: 0 });
+  });
+
+  it('a target is reached with one gain, and what came out is measured again', async () => {
+    const { data, render } = await preview(mix([clip(quiet, 0, RATE * 3, 0)], { loudnessTarget: -16 }));
+    expect(render.lufs).toBe(-16);
+    expect(render.loudnessGainDb).toBeCloseTo(7, 6);
+    expect(render.peak).toBeCloseTo(10 ** (-16 / 20), 4);
+    // One gain: every sample is the source sample times it.
+    const g = dbToGain(render.loudnessGainDb);
+    const src = await pcmOf(quiet, 0, 2000);
+    let wrong = 0;
+    for (let i = 0; i < 4000; i++) if (data[i] !== Math.fround(src[i]! * g)) wrong++;
+    expect(wrong).toBe(0);
+  });
+
+  it('"avoid clipping" takes back what a target would push above full scale, and both amounts are reported', async () => {
+    // −5 LUFS asks a −23 dBFS sine for +18 dB: fine. The loud file at 0.75 of full scale cannot take that.
+    const fine = await preview(mix([clip(quiet, 0, RATE * 3, 0)], { loudnessTarget: -5, avoidClipping: true }));
+    expect(fine.render).toMatchObject({ lufs: -5, protectionGainDb: 0, overSamples: 0 });
+    const held = await preview(mix([clip(quiet, 0, RATE * 3, 0), clip(loud, 0, RATE, RATE * 3)], { loudnessTarget: -5, avoidClipping: true }));
+    expect(held.render.loudnessGainDb).toBeGreaterThan(0);
+    expect(held.render.protectionGainDb).toBeLessThan(0);
+    expect(held.render.peak).toBeCloseTo(PROTECT_PEAK, 6);
+    expect(held.render.overSamples).toBe(0);
+    expect(held.render.lufs).toBeLessThan(-5);
+    const free = await preview(mix([clip(quiet, 0, RATE * 3, 0), clip(loud, 0, RATE, RATE * 3)], { loudnessTarget: -5 }));
+    expect(free.render).toMatchObject({ lufs: -5, protectionGainDb: 0 });
+    expect(free.render.overSamples).toBeGreaterThan(0);
+  });
+
+  it('audio shorter than one block of the meter has no loudness, and a target leaves it alone', async () => {
+    const { data, render } = await preview(mix([clip(stereo, 0, 4410, 0)], { loudnessTarget: -14 }));
+    expect(render).toMatchObject({ lufs: null, loudnessGainDb: 0, loudnessTarget: -14 });
+    expect(data[200]).toBe(Math.fround(s16(100, 0)));
+  });
+
+  it('each clip is measured as it sounds in the mix: with its gain, and a mono clip on both sides', async () => {
+    const doc = mix([clip(quiet, 0, RATE * 3, 0), clip(louder, 0, RATE * 3, 0, { gainDb: -2 }), clip(stereo, 0, 100, 0), clip(mono, 0, RATE, 0)]);
+    const res = await send('POST', '/api/mix/loudness', doc);
+    expect(res.status).toBe(200);
+    const found = (await res.json()) as { id: string; lufs: number | null }[];
+    expect(found.map((f) => f.id)).toEqual(doc.clips.map((c) => c.id));
+    expect(found[0]!.lufs).toBe(-23);
+    expect(found[1]!.lufs).toBe(-19);
+    expect(found[2]!.lufs).toBeNull();
+    // The mono clip alone in a stereo mix is measured on two sides, 3 LU above what one side gives.
+    const oneSide = await send('POST', '/api/mix/loudness', mix([clip(mono, 0, RATE, 0)]));
+    const alone = ((await oneSide.json()) as { lufs: number }[])[0]!.lufs;
+    expect(found[3]!.lufs! - alone).toBeCloseTo(3, 0);
+    expect((await send('POST', '/api/mix/loudness', doc, HOSTED_PAGE)).status).toBe(200);
+    expect((await send('POST', '/api/mix/loudness', doc, 'https://elsewhere.example')).status).toBe(403);
+  });
+
+  it('a target out of range is refused', async () => {
+    for (const loudnessTarget of [-41, -4, 'loud']) {
+      const res = await send('POST', '/api/mix/preview', { ...mix([clip(stereo, 0, 100, 0)]), loudnessTarget });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe('A loudness target must be between -40 and -5 LUFS.');
+    }
+  });
+
+  it('an exported sample reports its loudness, and a target changes it by one measured gain', async () => {
+    const plain = await exportOf(rig, quiet.id, { start: 0, end: RATE * 3, format: 'wav', quality: '24' });
+    expect(plain.result.loudness).toEqual({ lufs: -23, peak: expect.closeTo(10 ** (-23 / 20), 5), target: null, gainDb: 0, limited: false, beforeLufs: -23 });
+    expect(plain.result.verification.compared).toMatchObject({ identical: true });
+
+    const raised = await exportOf(rig, quiet.id, { start: 0, end: RATE * 3, format: 'wav', quality: 'f32', loudnessTarget: -14 });
+    expect(raised.result.loudness).toMatchObject({ lufs: -14, target: -14, limited: false, beforeLufs: -23 });
+    expect(raised.result.loudness.gainDb).toBeCloseTo(9, 6);
+    const g = dbToGain(raised.result.loudness.gainDb);
+    const src = await pcmOf(quiet, 0, 2000);
+    const out = wavData(raised.file).data;
+    let wrong = 0;
+    for (let i = 0; i < 4000; i++) if (out.readFloatLE(i * 4) !== Math.fround(src[i]! * g)) wrong++;
+    expect(wrong).toBe(0);
+
+    // The loud file sits at 0.75 of full scale: +2.4 dB is all that fits under −0.1 dBFS.
+    const held = await exportOf(rig, loud.id, { start: 0, end: RATE, format: 'wav', quality: 'f32', loudnessTarget: -5 });
+    if (held.result.loudness.limited) {
+      expect(held.result.loudness.peak).toBeCloseTo(PROTECT_PEAK, 6);
+      expect(held.result.loudness.gainDb).toBeCloseTo(20 * Math.log10(PROTECT_PEAK / 0.75), 4);
+    } else {
+      expect(held.result.loudness.lufs).toBe(-5);
+    }
+
+    const short = await exportOf(rig, stereo.id, { start: 0, end: 4410, format: 'wav', quality: '16', loudnessTarget: -14 });
+    expect(short.result.loudness).toMatchObject({ lufs: null, gainDb: 0, target: -14 });
+    expect(short.result.verification.compared).toMatchObject({ identical: true });
+
+    const bad = await send('POST', `/api/sources/${quiet.id}/exports`, { start: 0, end: 100, format: 'wav', quality: '16', loudnessTarget: 0 });
+    expect(bad.status).toBe(400);
+  });
+});
+
 describe('level', () => {
   const two = () => [clip(loud, 0, 4410, 0), clip(loud, 0, 4410, 0)];
 
@@ -356,7 +475,7 @@ describe('the saved mix', () => {
     // The rate came from the deleted source: the mix takes the rate of the clip that is left.
     expect(await (await fetch(`${rig.origin}/api/mix`)).json()).toEqual({ ...doc, sampleRate: RATE, clips: [doc.clips[0]] });
     await send('PUT', '/api/mix', mix([]));
-    expect(await (await fetch(`${rig.origin}/api/mix`)).json()).toEqual({ sampleRate: 0, clips: [], masterGainDb: 0, avoidClipping: false });
+    expect(await (await fetch(`${rig.origin}/api/mix`)).json()).toEqual({ sampleRate: 0, clips: [], masterGainDb: 0, avoidClipping: false, loudnessTarget: null });
   });
 
   it('cannot be changed or rendered from another site, and only the hosted page may read what was measured', async () => {
@@ -384,7 +503,7 @@ describe('starting again', () => {
     try {
       const a = await upload(own, 'a.wav', signalWav(1000, RATE, 2, 16));
       const b = await upload(own, 'b.wav', signalWav(1000, 48000, 1, 16));
-      const doc: MixDoc = { sampleRate: 48000, clips: [clip(a, 0, 500, 0), clip(b, 0, 500, 100, { gainDb: -3 })], masterGainDb: -1, avoidClipping: true };
+      const doc: MixDoc = { sampleRate: 48000, clips: [clip(a, 0, 500, 0), clip(b, 0, 500, 100, { gainDb: -3 })], masterGainDb: -1, avoidClipping: true, loudnessTarget: -16 };
       const put = (origin: string, body: unknown) => fetch(`${origin}/api/mix`, { method: 'PUT', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) });
       expect((await put(own.origin, doc)).status).toBe(200);
       await own.app.close();

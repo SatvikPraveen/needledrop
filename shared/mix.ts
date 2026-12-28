@@ -36,9 +36,11 @@ export interface MixDoc {
   masterGainDb: number;
   /** Lower the whole mix, only as far as needed, when its highest sample would be above full scale. */
   avoidClipping: boolean;
+  /** Bring the whole mix to this integrated loudness, in LUFS, with one gain. Null leaves the level as it is. */
+  loudnessTarget: number | null;
 }
 
-export const EMPTY_MIX: MixDoc = { sampleRate: 0, clips: [], masterGainDb: 0, avoidClipping: true };
+export const EMPTY_MIX: MixDoc = { sampleRate: 0, clips: [], masterGainDb: 0, avoidClipping: true, loudnessTarget: null };
 
 export const MAX_MIX_CLIPS = 64;
 /** Longest mix, in seconds. */
@@ -83,7 +85,19 @@ export interface MixRender {
   protectionGainDb: number;
   /** Samples of the rendered mix above full scale. */
   overSamples: number;
+  /** Integrated loudness (EBU R128) of the mix as rendered, in LUFS; null when shorter than 0.4 s or too quiet to measure. */
+  lufs: number | null;
+  /** The loudness asked for, or null. */
+  loudnessTarget: number | null;
+  /** Gain the target asked for, in dB, before "avoid clipping" had its say. 0 when there is no target or nothing to measure. */
+  loudnessGainDb: number;
   clips: MixClipReport[];
+}
+
+/** Loudness of each clip as it sounds in the mix: alone, with its gain, fades and pan, in the mix's channels. */
+export interface ClipLoudness {
+  id: string;
+  lufs: number | null;
 }
 
 export interface MixExportRequest {

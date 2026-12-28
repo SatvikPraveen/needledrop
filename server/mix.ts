@@ -30,6 +30,7 @@ import {
   PAN_MAX,
   panGains,
   PROTECT_PEAK,
+  type ClipLoudness,
   type MixClip,
   type MixClipReport,
   type MixDoc,
@@ -38,7 +39,8 @@ import {
   type MixRender,
 } from '../shared/mix.ts';
 import { msToFrames } from '../shared/time.ts';
-import { encodeChecked, safeFileName } from './export.ts';
+import { encodeChecked, loudnessTargetOf, safeFileName } from './export.ts';
+import { measureLoudness } from './loudness.ts';
 import { readFrames } from './pcm.ts';
 import { lastLine, run } from './run.ts';
 import { UserError, type Store } from './store.ts';
@@ -69,6 +71,7 @@ export function validateMix(body: unknown, store: Store): MixDoc {
   if (Number.isNaN(masterGainDb)) throw new UserError(`The mix gain must be between ${GAIN_MIN_DB} and +${GAIN_MAX_DB} dB.`);
   const avoidClipping = b['avoidClipping'] === undefined ? true : b['avoidClipping'];
   if (typeof avoidClipping !== 'boolean') throw new UserError('"avoidClipping" must be true or false.');
+  const loudnessTarget = loudnessTargetOf(b['loudnessTarget']);
 
   const clips: MixClip[] = [];
   const rates = new Set<number>();
@@ -99,7 +102,7 @@ export function validateMix(body: unknown, store: Store): MixDoc {
     rates.add(info.media.sampleRate);
     clips.push({ id, sourceId: info.id, start, end, at, gainDb, fadeInMs, fadeOutMs, pan, reverse });
   }
-  if (clips.length === 0) return { sampleRate: 0, clips, masterGainDb, avoidClipping };
+  if (clips.length === 0) return { sampleRate: 0, clips, masterGainDb, avoidClipping, loudnessTarget };
 
   const sampleRate = b['sampleRate'];
   if (typeof sampleRate !== 'number' || !rates.has(sampleRate)) {
@@ -107,7 +110,7 @@ export function validateMix(body: unknown, store: Store): MixDoc {
   }
   const length = mixLength(clips.map((c) => ({ at: c.at, frames: clipFrames(c.end - c.start, store.get(c.sourceId)!.media!.sampleRate, sampleRate) })));
   if (length > MAX_MIX_SECONDS * sampleRate) throw new UserError(`A mix can be at most ${MAX_MIX_SECONDS / 60} minutes long.`);
-  return { sampleRate, clips, masterGainDb, avoidClipping };
+  return { sampleRate, clips, masterGainDb, avoidClipping, loudnessTarget };
 }
 
 /** Length of a valid mix in frames. */
@@ -161,13 +164,13 @@ async function resampleClip(tools: Tools, pcm: FileHandle, channels: number, sou
  * Render a valid mix to `dest` as interleaved floats. `tmp` is a path prefix
  * for the files of resampled clips, which are removed before this returns.
  */
-export async function renderMix(tools: Tools, store: Store, doc: MixDoc, dest: string, tmp: string, signal: AbortSignal): Promise<MixRender> {
+export async function renderMix(tools: Tools, store: Store, doc: MixDoc, dest: string, tmp: string, signal: AbortSignal, minChannels = 1): Promise<MixRender> {
   if (doc.clips.length === 0) throw new UserError('The mix is empty: add a selection to it first.');
   const rate = doc.sampleRate;
   const placed: Placed[] = [];
   const temps: string[] = [];
   try {
-    let channels = 1;
+    let channels = minChannels;
     for (const [i, clip] of doc.clips.entries()) {
       const src = await store.ready(clip.sourceId);
       const sourceFrames = clip.end - clip.start;
@@ -261,12 +264,19 @@ export async function renderMix(tools: Tools, store: Store, doc: MixDoc, dest: s
     };
 
     const master = dbToGain(doc.masterGainDb);
+    const shape = { file: dest, frames: total, sampleRate: rate, channels };
     let measured = await pass(master);
-    let protectionGainDb = 0;
-    if (doc.avoidClipping && measured.peak > 1) {
-      const scale = PROTECT_PEAK / measured.peak;
-      protectionGainDb = 20 * Math.log10(scale);
+    let lufs = await measureLoudness(tools, shape, signal);
+    // The loudness target asks for one gain; "avoid clipping" then takes back what would not fit.
+    let wanted = 1;
+    if (doc.loudnessTarget !== null && lufs !== null) wanted = dbToGain(doc.loudnessTarget - lufs);
+    let scale = wanted;
+    if (doc.avoidClipping && measured.peak * wanted > 1) scale = PROTECT_PEAK / measured.peak;
+    const loudnessGainDb = wanted === 1 ? 0 : 20 * Math.log10(wanted);
+    const protectionGainDb = scale === wanted ? 0 : 20 * Math.log10(scale / wanted);
+    if (scale !== 1) {
       measured = await pass(master * scale);
+      lufs = await measureLoudness(tools, shape, signal);
     }
     return {
       sampleRate: rate,
@@ -276,6 +286,9 @@ export async function renderMix(tools: Tools, store: Store, doc: MixDoc, dest: s
       masterGainDb: doc.masterGainDb,
       protectionGainDb,
       overSamples: measured.over,
+      lufs,
+      loudnessTarget: doc.loudnessTarget,
+      loudnessGainDb,
       clips: placed.map((p) => p.report),
     };
   } catch (err) {
@@ -368,6 +381,24 @@ export class Mixes {
     const tmp = path.join(this.dir, `tmp-${randomBytes(6).toString('hex')}`);
     const file = `${tmp}.f32`;
     return { file, render: await renderMix(this.tools, this.store, doc, file, tmp, signal) };
+  }
+
+  /** Loudness of each clip as it sounds in the mix, measured by rendering it alone. */
+  async clipLoudness(body: unknown, signal: AbortSignal): Promise<ClipLoudness[]> {
+    const doc = validateMix(body, this.store);
+    const channels = doc.clips.some((c) => c.pan !== 0 || this.store.get(c.sourceId)!.media!.channels === 2) ? 2 : 1;
+    const tmp = path.join(this.dir, `tmp-${randomBytes(6).toString('hex')}`);
+    const file = `${tmp}.f32`;
+    const found: ClipLoudness[] = [];
+    try {
+      for (const clip of doc.clips) {
+        const alone: MixDoc = { sampleRate: doc.sampleRate, clips: [{ ...clip, at: 0 }], masterGainDb: 0, avoidClipping: false, loudnessTarget: null };
+        found.push({ id: clip.id, lufs: (await renderMix(this.tools, this.store, alone, file, tmp, signal, channels)).lufs });
+      }
+    } finally {
+      await rm(file, { force: true });
+    }
+    return found;
   }
 
   async export(body: unknown, signal: AbortSignal): Promise<MixExportResult> {

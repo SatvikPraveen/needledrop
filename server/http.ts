@@ -186,6 +186,9 @@ export async function startApp(opts: AppOptions): Promise<App> {
       }
       return;
     }
+    if (parts.length === 2 && parts[1] === 'loudness' && method === 'POST') {
+      return json(res, 200, await mixes.clipLoudness(await readJson(req), abortOnClose(res)));
+    }
     if (parts.length === 2 && parts[1] === 'exports' && method === 'POST') {
       return json(res, 201, await mixes.export(await readJson(req), abortOnClose(res)));
     }

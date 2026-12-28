@@ -5,9 +5,9 @@
  * The copy on GitHub Pages is built with VITE_API_BASE=http://127.0.0.1:4317: it
  * is only the interface, and calls the server running on the visitor's own machine.
  */
-import type { MixDoc, MixExportRequest, MixExportResult, MixRender, ClipLoudness } from '../shared/mix.ts';
+import type { ClipLoudness, MixDoc, MixExportRequest, MixExportResult, MixRender, SavedMix } from '../shared/mix.ts';
 import type { BeatGrid } from '../shared/beats.ts';
-import type { CookieBrowser, ExportRequest, ExportResult, Health, SourceInfo, TempoResult } from '../shared/protocol.ts';
+import type { CookieBrowser, ExportRequest, ExportResult, Health, SavedRange, SourceInfo, TempoResult } from '../shared/protocol.ts';
 
 export const API_BASE: string = (import.meta.env['VITE_API_BASE'] as string | undefined) ?? '';
 /** True for the copy served from somewhere other than the server (GitHub Pages). */
@@ -85,6 +85,8 @@ export const api = {
   tempo: (id: string, start: number, end: number) => call<TempoResult>(`/api/sources/${id}/tempo`, post({ start, end })),
   /** Keep a beat grid with the source, or remove it with null. */
   setGrid: (id: string, grid: BeatGrid | null) => call<SourceInfo>(`/api/sources/${id}/grid`, { ...post(grid), method: 'PUT' }),
+  /** Replace the source's saved ranges with this list. */
+  setRanges: (id: string, ranges: SavedRange[]) => call<SourceInfo>(`/api/sources/${id}/ranges`, { ...post(ranges), method: 'PUT' }),
   audioUrl: (id: string) => `${API_BASE}/api/sources/${id}/audio.wav`,
   export: (id: string, req: ExportRequest) => call<ExportResult>(`/api/sources/${id}/exports`, post(req)),
   exportUrl: (id: string, exportId: string, download = false) => `${API_BASE}/api/sources/${id}/exports/${exportId}${download ? '?download' : ''}`,
@@ -108,6 +110,12 @@ export const api = {
     if (!render) throw new ApiError('The server did not say what it rendered.');
     return { data: new Float32Array(await res.arrayBuffer()), render };
   },
+  savedMixes: () => call<SavedMix[]>('/api/mix/saved'),
+  /** Keep a mix under a name; a mix already saved under that name is replaced. */
+  saveMixAs: (name: string, mix: MixDoc) => call<SavedMix>('/api/mix/saved', post({ name, mix })),
+  /** Make a saved mix the working mix. `dropped`: clips left out because their source is gone. */
+  loadSavedMix: (id: string) => call<{ mix: MixDoc; name: string; dropped: number }>(`/api/mix/saved/${id}/load`, { method: 'POST' }),
+  deleteSavedMix: (id: string) => call<{ ok: true }>(`/api/mix/saved/${id}`, { method: 'DELETE' }),
   /** Loudness of each clip as it sounds in the mix. */
   clipLoudness: (doc: MixDoc) => call<ClipLoudness[]>('/api/mix/loudness', post(doc)),
   exportMix: (req: MixExportRequest) => call<MixExportResult>('/api/mix/exports', post(req)),

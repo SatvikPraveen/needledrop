@@ -595,7 +595,8 @@ canvas.timeline {
   font-size: 16px;
 }
 
-.tempo {
+.tempo,
+.saved-ranges {
   margin-top: 14px;
   padding-top: 4px;
   border-top: 1px solid var(--line);
@@ -631,6 +632,61 @@ canvas.timeline {
 
 .tempo-row label.check {
   padding-bottom: 8px;
+}
+
+.tempo-field.wide {
+  width: min(320px, 100%);
+}
+
+.ranges {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+
+.ranges li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto auto;
+  gap: 10px;
+  align-items: center;
+  padding: 7px 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ranges li .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.ranges li .meta {
+  margin: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.mix-saved {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin-bottom: 10px;
+}
+
+.mix-saved form,
+.mix-saved div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mix-saved input[type="text"] {
+  width: 200px;
+}
+
+.mix-saved select {
+  max-width: 260px;
 }
 
 .clip-field.check {
@@ -710,6 +766,14 @@ footer {
 /* ---- narrow screens ---- */
 
 @media (max-width: 720px) {
+  .ranges li {
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+  }
+  .ranges li .meta {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    white-space: normal;
+  }
   .clip-fields {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

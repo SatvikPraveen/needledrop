@@ -1,5 +1,13 @@
 # Changes
 
+## 0.5.0 — 2026-12-28
+
+A library.
+
+- Saved ranges: name a range of a source, select its exact frames again later, or add it to the mix directly.
+- Saved mixes: keep the working mix under a name, load it back (the mix it replaces is one Undo away), delete it.
+  Loading leaves out the clips of sources that are gone, and says how many.
+
 ## 0.4.0 — 2026-12-28
 
 Tempo.

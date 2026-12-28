@@ -96,7 +96,7 @@ test('clips are synced to the mix tempo by speed, land on its beats, and take a 
   await page.getByLabel('Audio or video file').setInputFiles({ name: 'Pulse.wav', mimeType: 'audio/wav', buffer: clickWav(RATE, 20, 120, RATE / 2) });
   await expect(page.getByRole('heading', { name: 'Pulse' })).toBeVisible();
   const mix = page.locator('.panel.mix');
-  const mixStatus = mix.locator('.status').first();
+  const mixStatus = mix.locator('.mix-body > .status').first();
   const setTime = async (label: string, value: string) => {
     await page.getByLabel(label, { exact: true }).fill(value);
     await page.getByLabel(label, { exact: true }).press('Enter');

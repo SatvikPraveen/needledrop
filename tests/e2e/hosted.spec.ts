@@ -21,13 +21,13 @@ test('waits for the server, then loads, plays, exports and downloads across orig
   await page.goto(PAGE);
   await expect(page.locator('.status.waiting')).toContainText('Waiting for the Needledrop server on this computer.');
   await expect(page.locator('.status.waiting')).toContainText(SERVER);
-  await expect(page.getByRole('button', { name: 'Load' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Load', exact: true })).toBeDisabled();
 
   // It starts: the page connects by itself.
   await page.unroute(`${SERVER}/**`);
   await expect(page.locator('.status.waiting')).toHaveCount(0, { timeout: 10_000 });
   await expect(page.locator('footer')).toContainText(`the work is done by the server at ${SERVER}`);
-  await expect(page.getByRole('button', { name: 'Load' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Load', exact: true })).toBeEnabled();
 
   await page.getByLabel('Audio or video file').setInputFiles({ name: 'Hosted Signal.wav', mimeType: 'audio/wav', buffer: signalWav(RATE * 4, RATE, 2, 16) });
   await expect(page.getByRole('heading', { name: 'Hosted Signal' })).toBeVisible();
@@ -64,7 +64,7 @@ test('waits for the server, then loads, plays, exports and downloads across orig
   await expect(page.locator('.panel.mix .facts')).toHaveText('1 clip · 44,100 Hz, stereo · 0:00.500 (22,050 frames)');
   await page.getByRole('button', { name: 'Play mix' }).click();
   await expect(page.getByRole('button', { name: 'Stop mix' })).toBeVisible();
-  await expect(page.locator('.panel.mix .status').first()).toContainText('Playing the mix as an export will hold it.');
+  await expect(page.locator('.panel.mix .mix-body > .status').first()).toContainText('Playing the mix as an export will hold it.');
   await page.getByRole('button', { name: 'Stop mix' }).click();
   await page.getByLabel('Mix format').selectOption('flac');
   await page.getByLabel('Mix quality').selectOption('16');

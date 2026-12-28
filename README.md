@@ -90,6 +90,17 @@ set it to the origin of your own deployment.
 | Shift-click the wave | move the nearer edge there |
 | Pinch or Ctrl-scroll | zoom at the pointer; scroll sideways to pan |
 
+## Saved ranges and saved mixes
+
+- **Ranges.** Name the selected range and press "Save range". It is kept with the source as two
+  frame numbers, so "Select" brings back exactly those frames, and "Add to mix" puts them on the
+  timeline without selecting them first. Up to 200 per source.
+- **Mixes.** "Save mix as" keeps the mix under a name; saving again under the same name replaces
+  it. "Load" makes a saved mix the one being worked on (the mix that was there is one Undo away)
+  and leaves out, and counts, the clips whose source has been deleted. Up to 100.
+
+Both live in the server's data folder on your machine, like everything else.
+
 ## Tempo and beats
 
 "Detect tempo" estimates the tempo of the selected range and draws a beat grid on the waveform:

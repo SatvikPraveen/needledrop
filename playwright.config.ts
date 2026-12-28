@@ -26,7 +26,8 @@ export default defineConfig({
   projects: [{ name: pick, use: browser }],
   webServer: [
     {
-      command: 'npm run build && node server/main.ts --port 4318',
+      // The data directory is emptied first: a run starts from nothing, as it does in CI, whatever an earlier failed run left behind.
+      command: 'rm -rf .data/e2e && npm run build && node server/main.ts --port 4318',
       url: 'http://127.0.0.1:4318/api/health',
       // The hosted copy of the page is served from port 4319 below, standing in for GitHub Pages.
       env: { NEEDLEDROP_DATA: '.data/e2e', NEEDLEDROP_PAGE_ORIGIN: 'http://127.0.0.1:4319' },

@@ -30,7 +30,7 @@ async function addRange(page: Page, start: string, end: string): Promise<void> {
 
 const mixPanel = (page: Page) => page.locator('.panel.mix');
 const facts = (page: Page) => mixPanel(page).locator('.facts');
-const mixStatus = (page: Page) => mixPanel(page).locator('.status').first();
+const mixStatus = (page: Page) => mixPanel(page).locator('.mix-body > .status').first();
 
 test('two selections become a mix whose file holds exactly those frames, one after the other', async ({ page }) => {
   const errors: string[] = [];

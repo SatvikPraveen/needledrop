@@ -3,7 +3,7 @@ import { api, ApiError, HOSTED } from '../api.ts';
 import { MixPlayer } from '../mixplayer.ts';
 import { clipFrames, dbToGain, EMPTY_MIX, fitFades, GAIN_MAX_DB, GAIN_MIN_DB, MAX_FADE_MS, MAX_MIX_CLIPS, MAX_STRETCH_SECONDS, PAN_MAX, PITCH_MAX, rescaleFrame, SPEED_MAX, SPEED_MIN, type MixClip, type MixDoc, type MixExportResult } from '../../shared/mix.ts';
 import { beatFrame, beatPeriod, BPM_MAX, BPM_MIN, firstBeatFrom } from '../../shared/beats.ts';
-import { FORMATS, FORMAT_IDS, LOUDNESS_MAX, LOUDNESS_MIN, MAX_PREVIEW_SECONDS, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
+import { cleanName, FORMATS, FORMAT_IDS, LOUDNESS_MAX, LOUDNESS_MIN, MAX_NAME_LENGTH, MAX_PREVIEW_SECONDS, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
 import { formatTime, msToFrames, parseTime, usToFrame } from '../../shared/time.ts';
 import { append, bytes, channelsLabel, clear, count, h, loudnessOf, loudnessPresets, saveBlob } from './dom.ts';
 import { MixTimeline, type TimelineClip } from './timeline.ts';
@@ -65,7 +65,7 @@ export function mountMix(o: MixOptions): MixPanel {
 
   const body = h(
     'div',
-    { hidden: true },
+    { class: 'mix-body', hidden: true },
     facts,
     canvas,
     h('div', { class: 'transport' }, playButton, h('button', { type: 'button', class: 'small', onclick: () => seek(0) }, 'To the start'), playheadOut),
@@ -108,7 +108,29 @@ export function mountMix(o: MixOptions): MixPanel {
   );
   const undoButton = h('button', { type: 'button', class: 'small', disabled: true, title: 'Take back the last change to the mix (Ctrl+Z or ⌘Z)', onclick: () => step(undone, redone, 'Undone') }, 'Undo');
   const redoButton = h('button', { type: 'button', class: 'small', disabled: true, title: 'Make the change again (Ctrl+Shift+Z or ⇧⌘Z)', onclick: () => step(redone, undone, 'Redone') }, 'Redo');
-  const panel = h('section', { class: 'panel mix', 'aria-labelledby': 'mix-h' }, h('div', { class: 'mix-head' }, h('h2', { id: 'mix-h' }, 'Mix'), undoButton, redoButton), empty, body);
+  // ---- mixes saved under a name ----
+  const saveName = h('input', { type: 'text', id: 'mix-save-name', maxlength: MAX_NAME_LENGTH, autocomplete: 'off', placeholder: 'Name', 'aria-label': 'Name to save the mix under' });
+  const savedSelect = h('select', { id: 'mix-saved', 'aria-label': 'Saved mixes' });
+  const loadButton = h('button', { type: 'button', class: 'small', onclick: () => void loadSaved() }, 'Load mix');
+  const deleteSavedButton = h('button', { type: 'button', class: 'small danger', onclick: () => void deleteSaved() }, 'Delete saved');
+  const savedStatus = h('div', { class: 'status', role: 'status', 'aria-live': 'polite' });
+  const savedRow = h(
+    'div',
+    { class: 'mix-saved' },
+    h(
+      'form',
+      {
+        onsubmit: (ev: Event) => {
+          ev.preventDefault();
+          void saveAs();
+        },
+      },
+      saveName,
+      h('button', { type: 'submit', class: 'small' }, 'Save mix as'),
+    ),
+    h('div', {}, savedSelect, loadButton, deleteSavedButton),
+  );
+  const panel = h('section', { class: 'panel mix', 'aria-labelledby': 'mix-h' }, h('div', { class: 'mix-head' }, h('h2', { id: 'mix-h' }, 'Mix'), undoButton, redoButton), savedRow, savedStatus, empty, body);
   panel.addEventListener('keydown', (ev) => {
     if (ev.key.toLowerCase() !== 'z' || !(ev.metaKey || ev.ctrlKey) || ev.altKey) return;
     // A field being typed in keeps its own undo.
@@ -735,6 +757,78 @@ export function mountMix(o: MixOptions): MixPanel {
     );
   }
 
+  // ---- mixes saved under a name ----
+  async function showSaved(pick?: string): Promise<void> {
+    try {
+      const list = await api.savedMixes();
+      const was = pick ?? savedSelect.value;
+      clear(savedSelect);
+      append(savedSelect, ...(list.length ? list.map((s) => h('option', { value: s.id }, `${s.name} (${s.clips} ${s.clips === 1 ? 'clip' : 'clips'})`)) : [h('option', { value: '' }, 'No saved mixes')]));
+      if (list.some((s) => s.id === was)) savedSelect.value = was;
+      savedSelect.disabled = loadButton.disabled = deleteSavedButton.disabled = list.length === 0;
+    } catch (err) {
+      say(savedStatus, message(err), 'error');
+    }
+  }
+  const pickedName = () => savedSelect.selectedOptions[0]?.textContent?.replace(/ \(\d+ clips?\)$/, '') ?? '';
+
+  async function saveAs(): Promise<void> {
+    const name = cleanName(saveName.value);
+    if (name === null) {
+      saveName.setAttribute('aria-invalid', 'true');
+      say(savedStatus, `Give the mix a name of 1 to ${MAX_NAME_LENGTH} characters.`, 'error');
+      return;
+    }
+    saveName.removeAttribute('aria-invalid');
+    if (doc.clips.length === 0) return say(savedStatus, 'The mix is empty: there is nothing to save.', 'error');
+    try {
+      await saving;
+      const kept = await api.saveMixAs(name, JSON.parse(committed) as MixDoc);
+      await showSaved(kept.id);
+      say(savedStatus, `Saved as “${kept.name}” with ${kept.clips} ${kept.clips === 1 ? 'clip' : 'clips'}. Later changes are not part of it until it is saved again under that name.`);
+    } catch (err) {
+      say(savedStatus, message(err), 'error');
+    }
+  }
+
+  async function loadSaved(): Promise<void> {
+    const id = savedSelect.value;
+    if (!id) return;
+    try {
+      await saving;
+      const before = committed;
+      const hadClips = doc.clips.length > 0;
+      const loaded = await api.loadSavedMix(id);
+      await reload();
+      // The mix that was here is one Undo away.
+      if (hadClips && before !== committed) {
+        undone.push(before);
+        showHistory();
+      }
+      saveName.value = loaded.name;
+      say(
+        savedStatus,
+        `Loaded “${loaded.name}”.${loaded.dropped ? ` ${loaded.dropped} of its clips ${loaded.dropped === 1 ? 'was' : 'were'} left out: ${loaded.dropped === 1 ? 'its source is' : 'their sources are'} no longer loaded.` : ''}${hadClips && before !== committed ? ' The mix that was here can be brought back with Undo.' : ''}`,
+      );
+    } catch (err) {
+      say(savedStatus, message(err), 'error');
+      void showSaved();
+    }
+  }
+
+  async function deleteSaved(): Promise<void> {
+    const id = savedSelect.value;
+    if (!id) return;
+    const name = pickedName();
+    try {
+      await api.deleteSavedMix(id);
+      say(savedStatus, `The saved mix “${name}” was deleted. The mix being worked on is untouched.`);
+    } catch (err) {
+      say(savedStatus, message(err), 'error');
+    }
+    await showSaved();
+  }
+
   // ---- the outside ----
   async function reload(): Promise<void> {
     player.stop();
@@ -751,6 +845,7 @@ export function mountMix(o: MixOptions): MixPanel {
       showHistory();
       say(fallbackStatus, '');
       render();
+      void showSaved();
     } catch (err) {
       say(fallbackStatus, message(err), 'error');
     }

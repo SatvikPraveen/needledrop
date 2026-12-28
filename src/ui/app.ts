@@ -1,7 +1,7 @@
 /** The page: load a source, choose a range, export it or add it to the mix. */
 import { api, API_BASE, ApiError, HOSTED, Unreachable } from '../api.ts';
 import { Player } from '../player.ts';
-import { COOKIE_BROWSERS, FORMATS, FORMAT_IDS, LOUDNESS_MAX, LOUDNESS_MIN, MAX_PREVIEW_SECONDS, type CookieBrowser, type ExportResult, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
+import { cleanName, COOKIE_BROWSERS, FORMATS, FORMAT_IDS, LOUDNESS_MAX, LOUDNESS_MIN, MAX_NAME_LENGTH, MAX_PREVIEW_SECONDS, MAX_SAVED_RANGES, type CookieBrowser, type ExportResult, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
 import { beatFrame, beatPeriod, BEATS_PER_BAR_MAX, BPM_MAX, BPM_MIN, nearestBeat, type BeatGrid } from '../../shared/beats.ts';
 import { formatTime, formatTimeForName, parseTime, usToFrame } from '../../shared/time.ts';
 import { append, bytes, channelsLabel, clear, count, h, loudnessOf, saveBlob } from './dom.ts';
@@ -150,6 +150,30 @@ export async function mount(root: HTMLElement): Promise<void> {
     tempoStatus,
   );
 
+  // ---- saved ranges ----
+  const rangeName = h('input', { type: 'text', id: 'range-name', maxlength: MAX_NAME_LENGTH, autocomplete: 'off', placeholder: 'Chorus, drum break, …', 'aria-label': 'Name for the selected range' });
+  const rangeList = h('ul', { class: 'ranges' });
+  const rangeStatus = h('div', { class: 'status', role: 'status', 'aria-live': 'polite' });
+  const rangesPanel = h(
+    'div',
+    { class: 'saved-ranges' },
+    h('h3', {}, 'Saved ranges'),
+    h(
+      'form',
+      {
+        class: 'tempo-row',
+        onsubmit: (ev: Event) => {
+          ev.preventDefault();
+          void saveRange();
+        },
+      },
+      h('label', { class: 'tempo-field wide' }, h('span', {}, 'Name'), rangeName),
+      h('button', { type: 'submit' }, 'Save range'),
+    ),
+    rangeList,
+    rangeStatus,
+  );
+
   const formatSelect = h('select', { id: 'format' }, ...FORMAT_IDS.map((f) => h('option', { value: f }, FORMATS[f].label)));
   const qualitySelect = h('select', { id: 'quality' });
   const formatNote = h('p', { class: 'hint' });
@@ -199,6 +223,7 @@ export async function mount(root: HTMLElement): Promise<void> {
     ),
     exact,
     tempoPanel,
+    rangesPanel,
     h(
       'div',
       { class: 'row' },
@@ -453,6 +478,9 @@ export async function mount(root: HTMLElement): Promise<void> {
     formatSelect.value = m.lossless ? 'flac' : 'mp3';
     fillQualities();
     wave.setSource(info.frames, m.sampleRate);
+    rangeName.value = '';
+    say(rangeStatus, '');
+    showRanges();
     showGrid();
     say(tempoStatus, '');
     showGain(1);
@@ -547,13 +575,101 @@ export async function mount(root: HTMLElement): Promise<void> {
     else setSelection({ start: sel.start, end: Math.min(source.frames, Math.max(frame, sel.start + 1)) });
   }
 
+  // ---- saved ranges ----
+  function showRanges(): void {
+    clear(rangeList);
+    if (!source) return;
+    const r = rate();
+    const info = source;
+    append(
+      rangeList,
+      ...info.ranges.map((range) =>
+        h(
+          'li',
+          {},
+          h('span', { class: 'name' }, range.name),
+          h('span', { class: 'meta' }, `${formatTime(range.start, r)} to ${formatTime(range.end, r)} · ${formatTime(range.end - range.start, r)}`),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'small',
+              'aria-label': `Select the range ${range.name}`,
+              onclick: () => {
+                setSelection(range);
+                wave.fitRange(range.start, range.end);
+                say(rangeStatus, `“${range.name}” is selected: frames ${count(range.start)} to ${count(range.end)}.`);
+              },
+            },
+            'Select',
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'small',
+              'aria-label': `Add the range ${range.name} to the mix`,
+              onclick: async () => {
+                try {
+                  say(rangeStatus, `“${range.name}”: ${await mix.add(info, range.start, range.end)}`);
+                } catch (err) {
+                  say(rangeStatus, message(err), 'error');
+                }
+              },
+            },
+            'Add to mix',
+          ),
+          h('button', { type: 'button', class: 'small danger', 'aria-label': `Delete the range ${range.name}`, onclick: () => void keepRanges(info.ranges.filter((x) => x.id !== range.id), `“${range.name}” was deleted. The audio is untouched.`) }, 'Delete'),
+        ),
+      ),
+    );
+  }
+
+  /** Replace the open source's saved ranges and say `text` when they are kept. */
+  async function keepRanges(ranges: SourceInfo['ranges'], text: string): Promise<void> {
+    if (!source) return;
+    const id = source.id;
+    try {
+      const info = await api.setRanges(id, ranges);
+      if (source?.id !== id) return;
+      source = info;
+      mix.sourceChanged(info);
+      showRanges();
+      say(rangeStatus, text);
+    } catch (err) {
+      say(rangeStatus, message(err), 'error');
+    }
+  }
+
+  async function saveRange(): Promise<void> {
+    if (!source || !sel) return;
+    const name = cleanName(rangeName.value);
+    if (name === null) {
+      rangeName.setAttribute('aria-invalid', 'true');
+      say(rangeStatus, `Give the range a name of 1 to ${MAX_NAME_LENGTH} characters.`, 'error');
+      return;
+    }
+    rangeName.removeAttribute('aria-invalid');
+    if (source.ranges.length >= MAX_SAVED_RANGES) return say(rangeStatus, `A source keeps at most ${MAX_SAVED_RANGES} saved ranges. Delete one first.`, 'error');
+    let id: string;
+    do id = `r${Math.random().toString(36).slice(2, 10)}`;
+    while (source.ranges.some((x) => x.id === id));
+    const r = rate();
+    await keepRanges([...source.ranges, { id, name, start: sel.start, end: sel.end }], `Saved “${name}”: ${formatTime(sel.start, r)} to ${formatTime(sel.end, r)} (frames ${count(sel.start)} to ${count(sel.end)}).`);
+    rangeName.value = '';
+  }
+
   // ---- tempo and beats ----
   /** Show the source's grid in the fields and on the wave. */
   function showGrid(): void {
     const g = source?.grid ?? null;
-    bpmInput.value = g ? String(Math.round(g.bpm * 100) / 100) : '';
-    anchorInput.value = g && source ? formatTime(g.anchor, rate()) : '';
-    perBarInput.value = String(g?.beatsPerBar ?? 4);
+    // A field being typed in is left alone: an answer to an earlier change must not replace what is being written.
+    const put = (el: HTMLInputElement, value: string) => {
+      if (document.activeElement !== el) el.value = value;
+    };
+    put(bpmInput, g ? String(Math.round(g.bpm * 100) / 100) : '');
+    put(anchorInput, g && source ? formatTime(g.anchor, rate()) : '');
+    put(perBarInput, String(g?.beatsPerBar ?? 4));
     for (const el of [bpmInput, anchorInput, perBarInput]) el.removeAttribute('aria-invalid');
     wave.setGrid(g, snapBox.checked);
   }

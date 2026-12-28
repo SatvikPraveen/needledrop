@@ -559,19 +559,24 @@ export async function mount(root: HTMLElement): Promise<void> {
   }
 
   /** Keep a grid with the open source (null removes it) and say `text` when it is kept. */
-  async function applyGrid(grid: BeatGrid | null, text: string): Promise<void> {
-    if (!source) return;
-    const id = source.id;
-    try {
-      const info = await api.setGrid(id, grid);
-      if (source?.id !== id) return;
-      source = info;
-      showGrid();
-      say(tempoStatus, text);
-    } catch (err) {
-      say(tempoStatus, message(err), 'error');
-    }
+  function applyGrid(grid: BeatGrid | null, text: string): Promise<void> {
+    // One after another, so that the grid kept last is the one asked for last.
+    gridSaves = gridSaves.then(async () => {
+      if (!source) return;
+      const id = source.id;
+      try {
+        const info = await api.setGrid(id, grid);
+        if (source?.id !== id) return;
+        source = info;
+        showGrid();
+        say(tempoStatus, text);
+      } catch (err) {
+        say(tempoStatus, message(err), 'error');
+      }
+    });
+    return gridSaves;
   }
+  let gridSaves: Promise<void> = Promise.resolve();
 
   const NO_GRID = 'There is no beat grid yet: press “Detect tempo”, or type a tempo.';
 
@@ -623,7 +628,9 @@ export async function mount(root: HTMLElement): Promise<void> {
       return;
     }
     let anchor = source.grid?.anchor ?? sel?.start ?? 0;
-    if (anchorInput.value.trim() !== '') {
+    // The field shows the anchor to the millisecond; only a time that was typed replaces the exact frame.
+    const shown = source.grid ? formatTime(source.grid.anchor, rate()) : '';
+    if (anchorInput.value.trim() !== '' && anchorInput.value.trim() !== shown) {
       const us = parseTime(anchorInput.value);
       const frame = us === null ? -1 : usToFrame(us, rate());
       if (frame < 0 || frame > source.frames) {
@@ -633,7 +640,12 @@ export async function mount(root: HTMLElement): Promise<void> {
       }
       anchor = frame;
     }
-    void applyGrid({ bpm, anchor, beatsPerBar: perBar }, `The grid is ${bpm} BPM with a bar starting at ${formatTime(anchor, rate())}.`);
+    const g = source.grid;
+    // The tempo field shows two decimals: an untouched field keeps the exact tempo.
+    const sameBpm = g !== null && bpmInput.value === String(Math.round(g.bpm * 100) / 100);
+    if (g && sameBpm && g.anchor === anchor && g.beatsPerBar === perBar) return;
+    const tempo = sameBpm ? g.bpm : bpm;
+    void applyGrid({ bpm: tempo, anchor, beatsPerBar: perBar }, `The grid is ${Math.round(tempo * 100) / 100} BPM with a bar starting at ${formatTime(anchor, rate())}.`);
   }
   for (const el of [bpmInput, anchorInput, perBarInput]) {
     el.addEventListener('change', commitGrid);

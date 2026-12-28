@@ -14,6 +14,13 @@
  *
  * It assumes one tempo throughout. Music that speeds up, slows down or has no
  * regular pulse gives a low confidence or no answer.
+ *
+ * Known limits, measured on synthetic drum patterns (kick, snare, off-beat
+ * hats, chords): 96, 128 and 140 BPM come out within 0.01 BPM; 72 comes out as
+ * 144 and 165 as 110, because a pattern also repeats at half, double and
+ * two-thirds of its beat and the method leans towards 120. The page offers
+ * ×2 and ÷2 and lets the tempo be typed. Scoring longer repetitions (four
+ * beats) and a weaker preference were tried and made 128 come out as 85.3.
  */
 import type { FileHandle } from 'node:fs/promises';
 import { BPM_MAX, BPM_MIN } from '../shared/beats.ts';
@@ -27,7 +34,7 @@ export const MAX_TEMPO_SECONDS = 1200;
 export const MIN_TEMPO_SECONDS = 4;
 
 /** Below this the envelope does not repeat enough to call it a tempo (noise without a pulse measures about 0.03). */
-export const MIN_CONFIDENCE = 0.08;
+export const MIN_CONFIDENCE = 0.1;
 
 export interface TempoEstimate {
   bpm: number;

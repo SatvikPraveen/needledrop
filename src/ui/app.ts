@@ -568,6 +568,7 @@ export async function mount(root: HTMLElement): Promise<void> {
         const info = await api.setGrid(id, grid);
         if (source?.id !== id) return;
         source = info;
+        mix.sourceChanged(info);
         showGrid();
         say(tempoStatus, text);
       } catch (err) {

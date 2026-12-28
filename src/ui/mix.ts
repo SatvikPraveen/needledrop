@@ -1,7 +1,8 @@
 /** The mix panel: clips on a timeline, placed by frame, played and exported as the server renders them. */
 import { api, ApiError, HOSTED } from '../api.ts';
 import { MixPlayer } from '../mixplayer.ts';
-import { clipFrames, dbToGain, EMPTY_MIX, fitFades, GAIN_MAX_DB, GAIN_MIN_DB, MAX_FADE_MS, MAX_MIX_CLIPS, PAN_MAX, rescaleFrame, type MixClip, type MixDoc, type MixExportResult } from '../../shared/mix.ts';
+import { clipFrames, dbToGain, EMPTY_MIX, fitFades, GAIN_MAX_DB, GAIN_MIN_DB, MAX_FADE_MS, MAX_MIX_CLIPS, MAX_STRETCH_SECONDS, PAN_MAX, PITCH_MAX, rescaleFrame, SPEED_MAX, SPEED_MIN, type MixClip, type MixDoc, type MixExportResult } from '../../shared/mix.ts';
+import { beatFrame, beatPeriod, BPM_MAX, BPM_MIN, firstBeatFrom } from '../../shared/beats.ts';
 import { FORMATS, FORMAT_IDS, LOUDNESS_MAX, LOUDNESS_MIN, MAX_PREVIEW_SECONDS, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
 import { formatTime, msToFrames, parseTime, usToFrame } from '../../shared/time.ts';
 import { append, bytes, channelsLabel, clear, count, h, loudnessOf, loudnessPresets, saveBlob } from './dom.ts';
@@ -14,6 +15,8 @@ export interface MixPanel {
   add: (source: SourceInfo, start: number, end: number) => Promise<string>;
   /** Read the loaded sources and the saved mix again. */
   reload: () => Promise<void>;
+  /** A source's facts changed (its beat grid, say): use the new ones. */
+  sourceChanged: (source: SourceInfo) => void;
   stop: () => void;
 }
 
@@ -48,6 +51,7 @@ export function mountMix(o: MixOptions): MixPanel {
   const masterGain = h('input', { type: 'number', id: 'mix-gain', min: GAIN_MIN_DB, max: GAIN_MAX_DB, step: 0.5, value: 0 });
   const avoidBox = h('input', { type: 'checkbox', id: 'mix-avoid' });
   const loudnessInput = h('input', { type: 'number', id: 'mix-loudness', min: LOUDNESS_MIN, max: LOUDNESS_MAX, step: 0.1, placeholder: 'unchanged', list: 'loudness-presets', title: 'Empty leaves the level as it is. −14 is common for streaming, −16 for podcasts, −23 for broadcast.' });
+  const bpmInput = h('input', { type: 'number', id: 'mix-bpm', min: BPM_MIN, max: BPM_MAX, step: 0.01, placeholder: 'none', title: 'Draws beat lines on the timeline (beat 1 is the start of the mix), pulls dragged clips onto them, and is what “Sync to mix tempo” matches a clip to' });
   const matchButton = h('button', { type: 'button', class: 'small', title: 'Change the gain of the other clips so that each is as loud as the picked clip (the first clip when none is picked)', onclick: () => void matchLoudness() }, 'Match clip loudness');
   const crossfade = h('input', { type: 'number', id: 'mix-crossfade', min: 1, max: MAX_FADE_MS, step: 1, value: 2000 });
   const status = h('div', { class: 'status', role: 'status', 'aria-live': 'polite' });
@@ -75,6 +79,8 @@ export function mountMix(o: MixOptions): MixPanel {
       crossfade,
       h('label', { for: 'mix-rate' }, 'Sample rate'),
       rateSelect,
+      h('label', { for: 'mix-bpm' }, 'Mix tempo (BPM)'),
+      bpmInput,
       h('label', { for: 'mix-loudness' }, 'Mix loudness target (LUFS)'),
       loudnessInput,
       h('label', { class: 'check', for: 'mix-avoid' }, avoidBox, 'Avoid clipping'),
@@ -113,6 +119,8 @@ export function mountMix(o: MixOptions): MixPanel {
     else step(undone, redone, 'Undone');
   });
 
+  /** A speed as a percentage, e.g. 1.0312 -> "103.12%". */
+  const percent = (speed: number) => `${Math.round(speed * 1e4) / 100}%`;
   const say = (el: HTMLElement, text: string, kind: 'info' | 'error' = 'info') => {
     el.className = `status ${kind}`;
     el.textContent = text;
@@ -122,7 +130,7 @@ export function mountMix(o: MixOptions): MixPanel {
   // ---- arithmetic on the document ----
   const rate = () => doc.sampleRate;
   const sourceOf = (c: MixClip) => sources.get(c.sourceId)!;
-  const framesOf = (c: MixClip) => clipFrames(c.end - c.start, sourceOf(c).media!.sampleRate, rate());
+  const framesOf = (c: MixClip) => clipFrames(c.end - c.start, sourceOf(c).media!.sampleRate, rate(), c.speed);
   const endOf = (c: MixClip) => c.at + framesOf(c);
   const total = () => doc.clips.reduce((end, c) => Math.max(end, endOf(c)), 0);
   const time = (frame: number) => formatTime(frame, rate());
@@ -155,7 +163,7 @@ export function mountMix(o: MixOptions): MixPanel {
       const fades = fitFades(frames, msToFrames(c.fadeInMs, rate()), msToFrames(c.fadeOutMs, rate()));
       return { id: c.id, sourceId: c.sourceId, start: c.start, end: c.end, at: c.at, frames, label: c.reverse ? `${sourceOf(c).title} (reversed)` : sourceOf(c).title, gain: dbToGain(c.gainDb), fadeIn: fades.fadeIn, fadeOut: fades.fadeOut, reverse: c.reverse };
     });
-    timeline.set(rate(), clips, picked);
+    timeline.set(rate(), clips, picked, doc.bpm);
   }
 
   function showFacts(): void {
@@ -207,6 +215,8 @@ export function mountMix(o: MixOptions): MixPanel {
     avoidBox.checked = doc.avoidClipping;
     loudnessInput.value = doc.loudnessTarget === null ? '' : String(doc.loudnessTarget);
     loudnessInput.removeAttribute('aria-invalid');
+    bpmInput.value = doc.bpm === null ? '' : String(doc.bpm);
+    bpmInput.removeAttribute('aria-invalid');
 
     const rates = [...new Set(doc.clips.map((c) => sourceOf(c).media!.sampleRate))].sort((a, b) => a - b);
     clear(rateSelect);
@@ -283,7 +293,8 @@ export function mountMix(o: MixOptions): MixPanel {
       say(status, '');
       commit();
     });
-    const shape = `${c.reverse ? ' · played backwards' : ''}${c.pan !== 0 ? ` · panned ${Math.abs(c.pan)}% ${c.pan < 0 ? 'left' : 'right'}` : ''}`;
+    const changed = c.speed !== 1 || c.pitch !== 0;
+    const shape = `${c.speed !== 1 ? ` · at ${percent(c.speed)} of its speed` : ''}${c.pitch !== 0 ? ` · pitch ${c.pitch > 0 ? '+' : '−'}${Math.abs(c.pitch)} semitones` : ''}${c.reverse ? ' · played backwards' : ''}${c.pan !== 0 ? ` · panned ${Math.abs(c.pan)}% ${c.pan < 0 ? 'left' : 'right'}` : ''}`;
 
     const li = h(
       'li',
@@ -303,12 +314,16 @@ export function mountMix(o: MixOptions): MixPanel {
         field('Fade out (ms)', number('fadeout', 'fade out, in ms', c.fadeOutMs, 0, MAX_FADE_MS, 1, (v) => (c.fadeOutMs = v))),
         field('Pan (−100 to 100)', Object.assign(number('pan', 'pan', c.pan, -PAN_MAX, PAN_MAX, 1, (v) => (c.pan = v)), { title: '−100 is left only, 0 leaves both sides as they are, 100 is right only' })),
         h('label', { class: 'clip-field check' }, h('span', {}, 'Reverse'), reverseBox),
+        field('Speed (%)', Object.assign(number('speed', 'speed in percent', Math.round(c.speed * 1e6) / 1e4, SPEED_MIN * 100, SPEED_MAX * 100, 0.01, (v) => (c.speed = v / 100)), { title: '100 is the clip’s own speed. The pitch is kept: the clip is time-stretched, so its samples are no longer the source’s.' })),
+        field('Pitch (semitones)', Object.assign(number('pitch', 'pitch in semitones', c.pitch, -PITCH_MAX, PITCH_MAX, 0.01, (v) => (c.pitch = v)), { title: '0 is the clip’s own pitch. The length is kept.' })),
       ),
+      changed && h('p', { class: 'hint' }, 'Speed or pitch is changed: this clip is resampled or time-stretched, so its samples are no longer those of the source. Its length is exact; its sounds stay within about 12 ms of where the speed puts them.'),
       h(
         'div',
         { class: 'clip-tools' },
         h('button', { type: 'button', class: 'small', disabled: !prev, title: 'Start exactly where the clip before it ends', 'aria-label': `Place clip ${n} after the clip before it`, onclick: () => prev && moveTo(endOf(prev)) }, 'After previous'),
         h('button', { type: 'button', class: 'small', disabled: !prev, title: 'Overlap the clip before it by the crossfade length: that clip fades out while this one fades in', 'aria-label': `Crossfade clip ${n} with the clip before it`, onclick: () => prev && crossfadeWith(prev, c) }, 'Crossfade with previous'),
+        h('button', { type: 'button', class: 'small', title: 'Change this clip’s speed so that its tempo is the mix’s, and move it so that its beats fall on the mix’s. Needs a beat grid on its source.', 'aria-label': `Sync clip ${n} to the mix tempo`, onclick: () => syncTempo(c) }, 'Sync to mix tempo'),
         h('button', { type: 'button', class: 'small', title: 'Open the source with this range selected', onclick: () => o.onShow(src, c.start, c.end) }, 'Show in source'),
         h('button', { type: 'button', class: 'small', title: 'Cut this clip in two where the playhead is', 'aria-label': `Split clip ${n} at the playhead`, onclick: () => split(c) }, 'Split at playhead'),
         h('button', { type: 'button', class: 'small', 'aria-label': `Duplicate clip ${n}`, onclick: () => duplicate(c) }, 'Duplicate'),
@@ -428,8 +443,8 @@ export function mountMix(o: MixOptions): MixPanel {
     if (full()) return;
     const sr = sourceOf(c).media!.sampleRate;
     // Source frames played before the playhead.
-    const before = Math.max(1, Math.min(length - 1, rescaleFrame(pos, rate(), sr)));
-    const second: MixClip = { ...c, id: newId(), at: c.at + clipFrames(before, sr, rate()), fadeInMs: 0 };
+    const before = Math.max(1, Math.min(length - 1, Math.round((pos * sr * c.speed) / rate())));
+    const second: MixClip = { ...c, id: newId(), at: c.at + clipFrames(before, sr, rate(), c.speed), fadeInMs: 0 };
     if (c.reverse) {
       second.end = c.end - before;
       c.start = second.end;
@@ -441,7 +456,8 @@ export function mountMix(o: MixOptions): MixPanel {
     doc.clips.push(second);
     picked = second.id;
     commit();
-    say(status, `Cut in two at ${time(second.at)}.${sr === rate() ? ' Together the two clips hold the same frames as before.' : ' Each half is now resampled on its own, so the samples around the cut can differ slightly from before.'}`);
+    const exact = sr === rate() && c.speed === 1 && c.pitch === 0;
+    say(status, `Cut in two at ${time(second.at)}.${exact ? ' Together the two clips hold the same frames as before.' : ' Each half is now resampled or stretched on its own, so the samples around the cut can differ slightly from before.'}`);
   }
 
   function remove(c: MixClip): void {
@@ -492,6 +508,67 @@ export function mountMix(o: MixOptions): MixPanel {
     doc.loudnessTarget = target;
     commit();
   });
+
+  bpmInput.addEventListener('change', () => {
+    bpmInput.removeAttribute('aria-invalid');
+    if (bpmInput.value.trim() === '' && bpmInput.validity.valid) {
+      doc.bpm = null;
+      say(status, '');
+      return commit();
+    }
+    const v = Number(bpmInput.value);
+    if (!(v >= BPM_MIN && v <= BPM_MAX)) {
+      bpmInput.setAttribute('aria-invalid', 'true');
+      say(status, `The tempo of a mix must be between ${BPM_MIN} and ${BPM_MAX} beats per minute, or empty for none.`, 'error');
+      return;
+    }
+    doc.bpm = v;
+    commit();
+    say(status, `The mix is at ${v} BPM: beat lines are drawn from its start, and a dragged clip takes the frame of a beat it comes near.`);
+  });
+
+  /**
+   * Make a clip's tempo the mix's by changing its speed, and move it so that its first beat falls on a
+   * beat of the mix. The first clip synced gives the mix its tempo when it has none.
+   */
+  function syncTempo(c: MixClip): void {
+    const src = sourceOf(c);
+    const n = doc.clips.indexOf(c) + 1;
+    const grid = src.grid;
+    if (!grid) {
+      say(status, `“${src.title}” has no beat grid. Open it with “Show in source”, press “Detect tempo” or type its tempo, then sync again.`, 'error');
+      return;
+    }
+    const gaveTempo = doc.bpm === null;
+    const bpm = doc.bpm ?? Math.round(grid.bpm * 100) / 100;
+    const speed = bpm / grid.bpm;
+    if (!(speed >= SPEED_MIN && speed <= SPEED_MAX)) {
+      say(status, `Clip ${n} is at ${grid.bpm.toFixed(2)} BPM; reaching ${bpm} BPM would need ${percent(speed)} of its speed, outside ${SPEED_MIN * 100} to ${SPEED_MAX * 100}%. If its tempo was found at half or double, correct it in the source first.`, 'error');
+      return;
+    }
+    const sr = src.media!.sampleRate;
+    if (c.end - c.start > MAX_STRETCH_SECONDS * sr && speed !== 1) {
+      say(status, `Clip ${n} holds more than ${MAX_STRETCH_SECONDS / 60} minutes of its source, the most a clip with a changed speed can hold. Split it first.`, 'error');
+      return;
+    }
+    doc.bpm = bpm;
+    c.speed = speed;
+    let moved = '';
+    if (!c.reverse) {
+      // Where the clip's first beat is heard, counted from the clip's start, in frames of the mix.
+      const first = beatFrame(grid, sr, firstBeatFrom(grid, sr, c.start));
+      const offset = ((first - c.start) * rate()) / (sr * speed);
+      const beat = beatPeriod(bpm, rate());
+      let k = Math.round((c.at + offset) / beat);
+      if (k * beat - offset < 0) k++;
+      const at = Math.max(0, Math.round(k * beat - offset));
+      const by = at - c.at;
+      c.at = at;
+      moved = by === 0 ? ' Its beats already fell on the mix’s.' : ` It was moved ${Math.abs((by * 1000) / rate()).toFixed(1)} ms ${by > 0 ? 'later' : 'earlier'} so that its beats fall on the mix’s.`;
+    } else moved = ' A reversed clip is not moved onto the beat.';
+    commit();
+    say(status, `${gaveTempo ? `The mix takes its tempo from this clip: ${bpm} BPM. ` : ''}Clip ${doc.clips.indexOf(c) + 1} plays at ${percent(speed)} of its speed (${grid.bpm.toFixed(2)} to ${bpm} BPM).${moved}`);
+  }
 
   /** Give every other clip the loudness of the picked one, by changing its gain. */
   async function matchLoudness(): Promise<void> {
@@ -607,7 +684,7 @@ export function mountMix(o: MixOptions): MixPanel {
 
   function resultCard(r: MixExportResult): HTMLElement {
     const verdict = mixVerdict(r);
-    const resampled = r.clips.filter((c) => c.resampledFrames !== null);
+    const resampled = r.clips.filter((c) => c.resampledFrames !== null || c.stretchedBy !== 1);
     return h(
       'article',
       { class: `result ${verdict.level}` },
@@ -627,7 +704,9 @@ export function mountMix(o: MixOptions): MixPanel {
             h(
               'li',
               {},
-              `“${c.title}” was resampled from ${count(c.sourceSampleRate)} Hz: ${count(c.end - c.start)} source frames became ${count(c.frames)} frames of the mix${c.resampledFrames === c.frames ? '' : ` (ffmpeg’s resampler produced ${count(c.resampledFrames!)}; ${c.resampledFrames! > c.frames ? 'the extra was dropped' : 'the rest is silence'})`}.`,
+              c.speed === 1 && c.pitch === 0
+                ? `“${c.title}” was resampled from ${count(c.sourceSampleRate)} Hz: ${count(c.end - c.start)} source frames became ${count(c.frames)} frames of the mix${c.resampledFrames === c.frames ? '' : ` (ffmpeg’s resampler produced ${count(c.resampledFrames!)}; ${c.resampledFrames! > c.frames ? 'the extra was dropped' : 'the rest is silence'})`}.`
+                : `“${c.title}” plays at ${percent(c.speed)} of its speed${c.pitch !== 0 ? `, ${Math.abs(c.pitch)} semitones ${c.pitch > 0 ? 'up' : 'down'}` : ''}: ${count(c.end - c.start)} source frames became ${count(c.frames)} frames of the mix${c.resampledFrames !== null ? ', resampled by ffmpeg' : ''}${c.stretchedBy !== 1 ? `${c.resampledFrames !== null ? ' and' : ','} time-stretched to ${percent(c.stretchedBy)} speed` : ''}. Its samples are no longer those of the source.`,
             ),
           ),
         ),
@@ -692,5 +771,13 @@ export function mountMix(o: MixOptions): MixPanel {
     return `Added to the mix as clip ${doc.clips.indexOf(clip) + 1}, starting at ${time(clip.at)}.`;
   }
 
-  return { panel, add, reload, stop: () => player.stop() };
+  return {
+    panel,
+    add,
+    reload,
+    sourceChanged: (source) => {
+      if (sources.has(source.id)) sources.set(source.id, source);
+    },
+    stop: () => player.stop(),
+  };
 }

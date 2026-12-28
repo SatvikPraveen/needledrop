@@ -88,3 +88,99 @@ test('a tempo is estimated, drawn as a grid, and edges are placed on its beats',
   expect(errors).toEqual([]);
   await request.delete(`/api/sources/${kept.id}`, { headers: { origin: ORIGIN } });
 });
+
+test('clips are synced to the mix tempo by speed, land on its beats, and take a pitch shift', async ({ page, request }) => {
+  await request.put('/api/mix', { headers: { origin: ORIGIN }, data: { clips: [] } });
+  await page.goto('/');
+  // Clicks every half second (120 BPM), the first half a second in.
+  await page.getByLabel('Audio or video file').setInputFiles({ name: 'Pulse.wav', mimeType: 'audio/wav', buffer: clickWav(RATE, 20, 120, RATE / 2) });
+  await expect(page.getByRole('heading', { name: 'Pulse' })).toBeVisible();
+  const mix = page.locator('.panel.mix');
+  const mixStatus = mix.locator('.status').first();
+  const setTime = async (label: string, value: string) => {
+    await page.getByLabel(label, { exact: true }).fill(value);
+    await page.getByLabel(label, { exact: true }).press('Enter');
+  };
+  const addRange = async (start: string, end: string) => {
+    await setTime('End time', '0:20.000');
+    await setTime('Start time', start);
+    await setTime('End time', end);
+    await page.getByRole('button', { name: 'Add selection to mix' }).click();
+  };
+
+  // A clip of a source without a grid cannot be synced, and the page says what to do.
+  await addRange('0:01.000', '0:05.000');
+  await page.getByRole('button', { name: 'Sync clip 1 to the mix tempo' }).click();
+  await expect(mixStatus).toHaveText('“Pulse” has no beat grid. Open it with “Show in source”, press “Detect tempo” or type its tempo, then sync again.');
+
+  // Give the source its grid; the mix panel knows at once.
+  const bpm = page.getByLabel('Tempo in beats per minute');
+  await bpm.fill('120');
+  await bpm.press('Enter');
+  const anchor = page.getByLabel('Time of the first beat of a bar');
+  await anchor.fill('0:00.500');
+  await anchor.press('Enter');
+  await expect(page.locator('.editor .tempo .status')).toHaveText('The grid is 120 BPM with a bar starting at 0:00.500.');
+  await page.getByRole('button', { name: 'Sync clip 1 to the mix tempo' }).click();
+  await expect(mixStatus).toHaveText('The mix takes its tempo from this clip: 120 BPM. Clip 1 plays at 100% of its speed (120.00 to 120 BPM). Its beats already fell on the mix’s.');
+  await expect(page.getByLabel('Mix tempo (BPM)')).toHaveValue('120');
+
+  // A faster mix: the clip is sped up to it and is shorter by exactly the ratio.
+  const mixBpm = page.getByLabel('Mix tempo (BPM)');
+  await mixBpm.fill('150');
+  await mixBpm.press('Tab');
+  await expect(mixStatus).toHaveText('The mix is at 150 BPM: beat lines are drawn from its start, and a dragged clip takes the frame of a beat it comes near.');
+  await page.getByRole('button', { name: 'Sync clip 1 to the mix tempo' }).click();
+  await expect(mixStatus).toHaveText('Clip 1 plays at 125% of its speed (120.00 to 150 BPM). Its beats already fell on the mix’s.');
+  await expect(mix.locator('.facts')).toHaveText('1 clip · 44,100 Hz, mono · 0:03.200 (141,120 frames)');
+  await expect(page.getByLabel('Clip 1 speed in percent')).toHaveValue('125');
+
+  // A second clip that starts 100 ms before a beat is sped up and moved so that its beats meet the mix's.
+  await addRange('0:02.100', '0:04.000');
+  await expect(page.getByLabel('Clip 2 starts at')).toHaveValue('0:03.200');
+  await page.getByRole('button', { name: 'Sync clip 2 to the mix tempo' }).click();
+  await expect(mixStatus).toHaveText('Clip 2 plays at 125% of its speed (120.00 to 150 BPM). It was moved 80.0 ms later so that its beats fall on the mix’s.');
+  await expect(page.getByLabel('Clip 2 starts at')).toHaveValue('0:03.280');
+
+  // In the file, every click of both clips is on a beat of the mix (every 0.4 s), within the stretch's reach.
+  await page.getByLabel('Mix format').selectOption('wav');
+  await page.getByLabel('Mix quality').selectOption('f32');
+  await page.getByRole('button', { name: 'Export mix' }).click();
+  const card = mix.locator('.result').first();
+  await expect(card.locator('.verdict')).toContainText('frames are identical to the mix');
+  await expect(card.locator('.resampled li')).toHaveCount(2);
+  await expect(card.locator('.resampled li').first()).toHaveText('“Pulse” plays at 125% of its speed: 176,400 source frames became 141,120 frames of the mix, time-stretched to 125% speed. Its samples are no longer those of the source.');
+  const [download] = await Promise.all([page.waitForEvent('download'), card.getByRole('link', { name: 'Download' }).click()]);
+  const { readFile } = await import('node:fs/promises');
+  const { wavData } = await import('../integration/helpers.ts');
+  const { data } = wavData(await readFile(await download.path()));
+  const frames = data.length / 4;
+  const beat = RATE * 0.4;
+  let checked = 0;
+  for (let k = 0; k * beat < frames - 2000; k++) {
+    // Clip 1 ends at 3.2 s and clip 2 begins at 3.28 s with its first click at 3.6 s: no click on the beat at 3.2 s.
+    if (k === 8) continue;
+    const want = k * beat;
+    let peak = Math.max(0, want - 4000);
+    for (let i = peak; i < Math.min(frames, want + 4000); i++) if (Math.abs(data.readFloatLE(i * 4)) > Math.abs(data.readFloatLE(peak * 4))) peak = i;
+    expect(Math.abs(data.readFloatLE(peak * 4))).toBeGreaterThan(0.15);
+    expect(Math.abs(peak - want)).toBeLessThan(RATE * 0.012);
+    checked++;
+  }
+  expect(checked).toBeGreaterThanOrEqual(11);
+
+  // Pitch is typed per clip, and everything is kept with the mix.
+  const pitch = page.getByLabel('Clip 1 pitch in semitones');
+  await pitch.fill('3');
+  const saved = page.waitForResponse((r) => r.url().endsWith('/api/mix') && r.request().method() === 'PUT');
+  await pitch.press('Tab');
+  await saved;
+  await expect(mix.locator('.clip').first()).toContainText('at 125% of its speed · pitch +3 semitones');
+  await page.reload();
+  await expect(page.getByLabel('Clip 1 pitch in semitones')).toHaveValue('3');
+  await expect(page.getByLabel('Clip 2 speed in percent')).toHaveValue('125');
+  await expect(page.getByLabel('Mix tempo (BPM)')).toHaveValue('150');
+
+  const src = ((await (await request.get('/api/sources')).json()) as SourceInfo[]).find((s) => s.title === 'Pulse')!;
+  await request.delete(`/api/sources/${src.id}`, { headers: { origin: ORIGIN } });
+});

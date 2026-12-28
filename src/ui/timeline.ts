@@ -49,6 +49,7 @@ export class MixTimeline {
   private clips: TimelineClip[] = [];
   private picked: string | null = null;
   private playhead = 0;
+  private bpm: number | null = null;
   /** Frames across the width of the canvas. */
   private span = 1;
   private drag: { id: string; grab: number; at: number; moved: boolean } | null = null;
@@ -74,8 +75,10 @@ export class MixTimeline {
     this.colors = { wave: v('--wave-sel'), block: v('--sel-bg'), edge: v('--line-strong'), picked: v('--accent'), playhead: v('--playhead'), ruler: v('--muted'), line: v('--line'), ink: v('--ink') };
   }
 
-  set(rate: number, clips: TimelineClip[], picked: string | null): void {
+  /** `bpm`: the mix's tempo, for beat lines and for pulling a dragged clip onto a beat; null for none. */
+  set(rate: number, clips: TimelineClip[], picked: string | null, bpm: number | null = null): void {
     this.rate = rate || 1;
+    this.bpm = bpm;
     this.clips = clips;
     this.picked = picked;
     if (!this.drag) this.fit();
@@ -126,6 +129,11 @@ export class MixTimeline {
     const reach = (SNAP_PX / this.width()) * this.span;
     const targets = [0, this.playhead];
     for (const c of this.clips) if (c.id !== clip.id) targets.push(c.at, c.at + c.frames);
+    if (this.bpm) {
+      // The beats nearest the clip's start and its end.
+      const beat = (this.rate * 60) / this.bpm;
+      targets.push(Math.round(Math.round(at / beat) * beat), Math.round(Math.round((at + clip.frames) / beat) * beat));
+    }
     let best = at;
     let dist = reach;
     for (const t of targets) {
@@ -237,11 +245,27 @@ export class MixTimeline {
     g.fillStyle = this.colors.ruler;
     g.strokeStyle = this.colors.line;
     g.lineWidth = 1;
+    if (this.bpm) {
+      // Beat lines, heavier every fourth; thinned out when they would crowd.
+      const beat = (this.rate * 60) / this.bpm;
+      const px = (beat / this.span) * w;
+      let every = 1;
+      while (px * every < 7) every *= every < 4 ? 2 : 2;
+      for (let k = 0; k * beat <= this.span; k += every) {
+        const x = Math.round(this.frameToX(Math.round(k * beat)));
+        const bar = k % 4 === 0;
+        if (!bar && every > 1) continue;
+        g.fillStyle = bar ? this.colors.edge : this.colors.line;
+        g.fillRect(x, RULER, 1, h - RULER);
+      }
+      g.fillStyle = this.colors.ruler;
+    }
     for (let i = 0; i * step <= seconds; i++) {
       const x = Math.round(((i * step) / seconds) * w) + 0.5;
       g.beginPath();
       g.moveTo(x, RULER - 6);
-      g.lineTo(x, h);
+      // With beat lines below, the time marks stay in the ruler.
+      g.lineTo(x, this.bpm ? RULER : h);
       g.stroke();
       g.fillText(formatTime(Math.round(i * step * this.rate), this.rate, step < 1 ? 3 : 0), x + 4, RULER / 2);
     }

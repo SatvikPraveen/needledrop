@@ -27,7 +27,8 @@ interface Entry {
   info: SourceInfo;
   dir: string;
   abort: AbortController;
-  handles: { pcm: FileHandle; peaks: FileHandle } | null;
+  /** Opened once, on first use. A promise, so that two requests arriving together share one pair of files. */
+  handles: Promise<{ pcm: FileHandle; peaks: FileHandle }> | null;
 }
 
 /** An error whose message is meant for the user. */
@@ -68,6 +69,13 @@ interface Probe {
     bit_rate?: string;
   }[];
   format?: { format_name?: string; duration?: string; tags?: Record<string, string> };
+}
+
+async function closeHandles(e: Entry): Promise<void> {
+  const handles = await e.handles?.catch(() => null);
+  e.handles = null;
+  await handles?.pcm.close();
+  await handles?.peaks.close();
 }
 
 export class Store {
@@ -120,8 +128,23 @@ export class Store {
     const e = this.entries.get(id);
     if (!e) throw new UserError('No such source.', 404);
     if (e.info.state !== 'ready' || !e.info.media) throw new UserError('This source is not ready yet.', 409);
-    e.handles ??= { pcm: await open(path.join(e.dir, 'pcm.f32'), 'r'), peaks: await open(path.join(e.dir, 'peaks.f32'), 'r') };
-    return { info: e.info, media: e.info.media, dir: e.dir, ...e.handles };
+    e.handles ??= (async () => {
+      const pcm = await open(path.join(e.dir, 'pcm.f32'), 'r');
+      try {
+        return { pcm, peaks: await open(path.join(e.dir, 'peaks.f32'), 'r') };
+      } catch (err) {
+        await pcm.close();
+        throw err;
+      }
+    })();
+    let handles;
+    try {
+      handles = await e.handles;
+    } catch (err) {
+      e.handles = null;
+      throw err;
+    }
+    return { info: e.info, media: e.info.media, dir: e.dir, ...handles };
   }
 
   async remove(id: string): Promise<void> {
@@ -129,16 +152,14 @@ export class Store {
     if (!e) throw new UserError('No such source.', 404);
     e.abort.abort();
     this.entries.delete(id);
-    await e.handles?.pcm.close();
-    await e.handles?.peaks.close();
+    await closeHandles(e);
     await rm(e.dir, { recursive: true, force: true });
   }
 
   async close(): Promise<void> {
     for (const e of this.entries.values()) {
       e.abort.abort();
-      await e.handles?.pcm.close();
-      await e.handles?.peaks.close();
+      await closeHandles(e);
     }
   }
 

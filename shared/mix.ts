@@ -22,6 +22,10 @@ export interface MixClip {
   gainDb: number;
   fadeInMs: number;
   fadeOutMs: number;
+  /** Balance, from −100 (left only) to 100 (right only). 0 leaves both sides as they are. */
+  pan: number;
+  /** Play the clip's frames from last to first. */
+  reverse: boolean;
 }
 
 export interface MixDoc {
@@ -42,6 +46,7 @@ export const MAX_MIX_SECONDS = 3600;
 export const GAIN_MIN_DB = -60;
 export const GAIN_MAX_DB = 24;
 export const MAX_FADE_MS = 600_000;
+export const PAN_MAX = 100;
 /** With "avoid clipping", the highest sample is brought to this level (−0.1 dBFS) when it would be above full scale. */
 export const PROTECT_PEAK = 10 ** (-0.1 / 20);
 
@@ -62,6 +67,8 @@ export interface MixClipReport {
   gainDb: number;
   fadeInFrames: number;
   fadeOutFrames: number;
+  pan: number;
+  reverse: boolean;
 }
 
 /** Measured facts of a rendered mix. */
@@ -99,6 +106,15 @@ export interface MixExportResult extends MixRender {
 /** Amplitude factor of a gain in decibels. 0 dB is exactly 1. */
 export function dbToGain(db: number): number {
   return db === 0 ? 1 : 10 ** (db / 20);
+}
+
+/**
+ * Gains of the left and right side for a balance setting. The side the sound
+ * moves towards stays at exactly 1; the other falls in a straight line to 0.
+ * Nothing is added to either side, so panning can never raise the level.
+ */
+export function panGains(pan: number): [left: number, right: number] {
+  return [pan > 0 ? 1 - pan / PAN_MAX : 1, pan < 0 ? 1 + pan / PAN_MAX : 1];
 }
 
 /** Raised-cosine fade gain for position i of n: 0 at i = 0, rising to 1 at i = n. */

@@ -4,7 +4,7 @@
  *
  * The mix is computed here, not by an ffmpeg filter graph, so that what is
  * summed is known frame by frame: each output sample is the sum, in double
- * precision, of (source sample x clip gain x fade gain x mix gain) over the
+ * precision, of (source sample x clip gain x fade gain x pan x mix gain) over the
  * clips that cover that frame, rounded once to a 32-bit float. A mix of one
  * clip at 0 dB without fades is therefore the cut itself, bit for bit.
  *
@@ -27,6 +27,8 @@ import {
   MAX_MIX_CLIPS,
   MAX_MIX_SECONDS,
   mixLength,
+  PAN_MAX,
+  panGains,
   PROTECT_PEAK,
   type MixClip,
   type MixClipReport,
@@ -90,8 +92,12 @@ export function validateMix(body: unknown, store: Store): MixDoc {
     const fadeInMs = c['fadeInMs'] === undefined ? 0 : num(c['fadeInMs'], 0, MAX_FADE_MS);
     const fadeOutMs = c['fadeOutMs'] === undefined ? 0 : num(c['fadeOutMs'], 0, MAX_FADE_MS);
     if (Number.isNaN(fadeInMs) || Number.isNaN(fadeOutMs)) throw new UserError(`A fade must be between 0 and ${MAX_FADE_MS} ms.`);
+    const pan = c['pan'] === undefined ? 0 : num(c['pan'], -PAN_MAX, PAN_MAX);
+    if (Number.isNaN(pan)) throw new UserError(`A clip's pan must be between −${PAN_MAX} (left) and ${PAN_MAX} (right).`);
+    const reverse = c['reverse'] === undefined ? false : c['reverse'];
+    if (typeof reverse !== 'boolean') throw new UserError('"reverse" must be true or false.');
     rates.add(info.media.sampleRate);
-    clips.push({ id, sourceId: info.id, start, end, at, gainDb, fadeInMs, fadeOutMs });
+    clips.push({ id, sourceId: info.id, start, end, at, gainDb, fadeInMs, fadeOutMs, pan, reverse });
   }
   if (clips.length === 0) return { sampleRate: 0, clips, masterGainDb, avoidClipping };
 
@@ -120,6 +126,8 @@ interface Placed {
   /** Frames `fh` must hold from `first`; fewer is an error for a source, silence for a resampled clip. */
   mustHold: number;
   gain: number;
+  left: number;
+  right: number;
 }
 
 /** Frames [start, end) of a source, resampled by ffmpeg to `rate`, as a float file at `dest`. Returns the frames produced. */
@@ -179,15 +187,19 @@ export async function renderMix(tools: Tools, store: Store, doc: MixDoc, dest: s
         gainDb: clip.gainDb,
         fadeInFrames: fades.fadeIn,
         fadeOutFrames: fades.fadeOut,
+        pan: clip.pan,
+        reverse: clip.reverse,
       };
-      channels = Math.max(channels, src.media.channels);
+      // A panned clip needs two sides to move between, whatever its source has.
+      channels = Math.max(channels, src.media.channels, clip.pan !== 0 ? 2 : 1);
+      const [left, right] = panGains(clip.pan);
       if (src.media.sampleRate === rate) {
-        placed.push({ report, fh: src.pcm, own: false, channels: src.media.channels, first: clip.start, mustHold: frames, gain: dbToGain(clip.gainDb) });
+        placed.push({ report, fh: src.pcm, own: false, channels: src.media.channels, first: clip.start, mustHold: frames, gain: dbToGain(clip.gainDb), left, right });
       } else {
         const file = `${tmp}.clip${i}.f32`;
         temps.push(file);
         report.resampledFrames = await resampleClip(tools, src.pcm, src.media.channels, src.media.sampleRate, clip.start, clip.end, rate, file, signal);
-        placed.push({ report, fh: await open(file, 'r'), own: true, channels: src.media.channels, first: 0, mustHold: 0, gain: dbToGain(clip.gainDb) });
+        placed.push({ report, fh: await open(file, 'r'), own: true, channels: src.media.channels, first: 0, mustHold: 0, gain: dbToGain(clip.gainDb), left, right });
       }
     }
     const total = mixLength(placed.map((p) => p.report));
@@ -207,20 +219,30 @@ export async function renderMix(tools: Tools, store: Store, doc: MixDoc, dest: s
             const lo = Math.max(at0, r.at);
             const hi = Math.min(at0 + n, r.at + r.frames);
             if (lo >= hi) continue;
-            const data = await readFrames(p.fh, p.channels, p.first + (lo - r.at), hi - lo);
+            const span = hi - lo;
+            const pos = lo - r.at;
+            // A reversed clip reads the mirrored stretch of its file and walks it backwards.
+            const offset = r.reverse ? r.frames - (pos + span) : pos;
+            const data = await readFrames(p.fh, p.channels, p.first + offset, span);
             const got = Math.floor(data.length / p.channels);
-            if (got < hi - lo && lo - r.at + got < p.mustHold) throw new Error('The decoded file is shorter than its recorded length.');
+            if (got < span && offset + got < p.mustHold) throw new Error('The decoded file is shorter than its recorded length.');
             const g0 = p.gain * mixGain;
-            for (let i = 0; i < got; i++) {
-              const g = g0 * fadeAt(lo - r.at + i, r.frames, r.fadeInFrames, r.fadeOutFrames);
+            for (let i = 0; i < span; i++) {
+              const k = r.reverse ? span - 1 - i : i;
+              // Past the end of a resampled clip's file there is silence.
+              if (k >= got) continue;
+              const g = g0 * fadeAt(pos + i, r.frames, r.fadeInFrames, r.fadeOutFrames);
               const o = (lo - at0 + i) * channels;
-              if (p.channels === channels) {
-                for (let c = 0; c < channels; c++) acc[o + c]! += data[i * channels + c]! * g;
+              if (channels === 1) {
+                acc[o]! += data[k]! * g;
+              } else if (p.channels === 2) {
+                acc[o]! += data[k * 2]! * g * p.left;
+                acc[o + 1]! += data[k * 2 + 1]! * g * p.right;
               } else {
                 // A mono clip in a stereo mix sounds from both sides.
-                const v = data[i]! * g;
-                acc[o]! += v;
-                acc[o + 1]! += v;
+                const v = data[k]! * g;
+                acc[o]! += v * p.left;
+                acc[o + 1]! += v * p.right;
               }
             }
           }

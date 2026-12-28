@@ -43,7 +43,7 @@ afterAll(async () => {
 });
 
 let n = 0;
-const clip = (source: SourceInfo, start: number, end: number, at: number, more: Partial<MixClip> = {}): MixClip => ({ id: `c${n++}`, sourceId: source.id, start, end, at, gainDb: 0, fadeInMs: 0, fadeOutMs: 0, ...more });
+const clip = (source: SourceInfo, start: number, end: number, at: number, more: Partial<MixClip> = {}): MixClip => ({ id: `c${n++}`, sourceId: source.id, start, end, at, gainDb: 0, fadeInMs: 0, fadeOutMs: 0, pan: 0, reverse: false, ...more });
 const mix = (clips: MixClip[], more: Partial<MixDoc> = {}): MixDoc => ({ sampleRate: RATE, clips, masterGainDb: 0, avoidClipping: false, ...more });
 const s16 = (frame: number, channel: number) => signal(frame, channel, 16) / 32768;
 
@@ -156,6 +156,72 @@ describe('what a mix holds', () => {
     const own = await preview(mix([clip(other, 4800, 48000, 0)], { sampleRate: 48000 }));
     expect(own.render).toMatchObject({ sampleRate: 48000, frames: 43200, channels: 1 });
     expect(own.data[19200]).toBe(Math.fround(32767 / 32768));
+  });
+});
+
+describe('pan and reverse', () => {
+  it('a reversed clip holds the same samples from last to first, bit for bit', async () => {
+    // Longer than one block of the renderer, and not starting at frame 0 of the mix.
+    const { data, render } = await preview(mix([clip(stereo, 100, 70100, 10, { reverse: true })]));
+    expect(render).toMatchObject({ frames: 70010, channels: 2 });
+    let wrong = 0;
+    for (let f = 0; f < 70010; f++) {
+      for (let c = 0; c < 2; c++) {
+        const want = f < 10 ? 0 : s16(70099 - (f - 10), c);
+        if (data[f * 2 + c] !== Math.fround(want)) wrong++;
+      }
+    }
+    expect(wrong).toBe(0);
+  });
+
+  it('fades follow the mix, not the source: a reversed clip still fades in at its start', async () => {
+    const { data } = await preview(mix([clip(stereo, 0, 1000, 0, { reverse: true, fadeInMs: 10 })]));
+    let wrong = 0;
+    for (let f = 0; f < 1000; f++) {
+      if (data[f * 2] !== Math.fround(s16(999 - f, 0) * fadeAt(f, 1000, 441, 0))) wrong++;
+    }
+    expect(wrong).toBe(0);
+    expect(data[0]).toBe(0);
+  });
+
+  it('pan lowers one side in a straight line and leaves the other exactly as it was', async () => {
+    const { data } = await preview(mix([clip(stereo, 0, 500, 0, { pan: 50 }), clip(stereo, 0, 500, 500, { pan: -100 })]));
+    let wrong = 0;
+    for (let f = 0; f < 500; f++) {
+      if (data[f * 2] !== Math.fround(s16(f, 0) * 0.5) || data[f * 2 + 1] !== Math.fround(s16(f, 1))) wrong++;
+      if (data[(500 + f) * 2] !== Math.fround(s16(f, 0)) || data[(500 + f) * 2 + 1] !== 0) wrong++;
+    }
+    expect(wrong).toBe(0);
+  });
+
+  it('a panned mono clip makes the mix stereo', async () => {
+    const { data, render } = await preview(mix([clip(mono, 0, 300, 0, { pan: -25 })]));
+    expect(render).toMatchObject({ channels: 2, frames: 300 });
+    let wrong = 0;
+    for (let f = 0; f < 300; f++) {
+      if (data[f * 2] !== Math.fround(s16(f, 0)) || data[f * 2 + 1] !== Math.fround(s16(f, 0) * 0.75)) wrong++;
+    }
+    expect(wrong).toBe(0);
+  });
+
+  it('a resampled clip is reversed after resampling and keeps its timing', async () => {
+    // 0.75 s of the 48 kHz file with its click 0.5 s in: reversed, the click is 0.25 s in.
+    // One frame of a 44.1 kHz source at the very end gives the mix its rate without adding length.
+    const { data, render } = await preview(mix([clip(other, 0, 36000, 0, { reverse: true }), clip(mono, 0, 1, 33074)]));
+    expect(render.frames).toBe(33075);
+    let at = 0;
+    for (let f = 0; f < 33000; f++) if (Math.abs(data[f]!) > Math.abs(data[at]!)) at = f;
+    expect(Math.abs(at - ((36000 - 1 - 24000) * RATE) / 48000)).toBeLessThanOrEqual(1.5);
+  });
+
+  it('are 0 and off when a saved mix does not name them, and are refused when they make no sense', async () => {
+    const { pan: _p, reverse: _r, ...old } = clip(stereo, 0, 100, 0);
+    const saved = await send('PUT', '/api/mix', mix([old as MixClip]));
+    expect(saved.status).toBe(200);
+    expect(((await saved.json()) as MixDoc).clips[0]).toMatchObject({ pan: 0, reverse: false });
+    expect((await send('POST', '/api/mix/preview', mix([clip(stereo, 0, 100, 0, { pan: 101 })]))).status).toBe(400);
+    expect((await send('POST', '/api/mix/preview', mix([clip(stereo, 0, 100, 0, { reverse: 'yes' as unknown as boolean })]))).status).toBe(400);
+    await send('PUT', '/api/mix', mix([]));
   });
 });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clipFrames, dbToGain, fadeAt, fadeGain, fitFades, mixLength, PROTECT_PEAK, rescaleFrame } from '../../shared/mix.ts';
+import { clipFrames, dbToGain, fadeAt, fadeGain, fitFades, mixLength, panGains, PROTECT_PEAK, rescaleFrame } from '../../shared/mix.ts';
 
 describe('gain', () => {
   it('0 dB is exactly 1, so an unchanged clip is not touched', () => {
@@ -10,6 +10,18 @@ describe('gain', () => {
     expect(dbToGain(20)).toBeCloseTo(10, 12);
     expect(dbToGain(-6)).toBeCloseTo(0.501187, 6);
     expect(20 * Math.log10(PROTECT_PEAK)).toBeCloseTo(-0.1, 12);
+  });
+});
+
+describe('pan', () => {
+  it('leaves both sides exactly as they are in the middle', () => {
+    expect(panGains(0)).toEqual([1, 1]);
+  });
+  it('lowers only the side the sound moves away from, down to silence', () => {
+    expect(panGains(50)).toEqual([0.5, 1]);
+    expect(panGains(-25)).toEqual([1, 0.75]);
+    expect(panGains(100)).toEqual([0, 1]);
+    expect(panGains(-100)).toEqual([1, 0]);
   });
 });
 

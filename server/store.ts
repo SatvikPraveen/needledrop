@@ -285,6 +285,25 @@ export class Store {
     return entry.info;
   }
 
+  /**
+   * Load a file that is already on this machine (it is moved into the source). Resolves when the
+   * source is ready; throws, and leaves no source behind, when it cannot be decoded.
+   */
+  async addLocal(file: string, origin: SourceInfo['origin'], title: string, uploader: string | null): Promise<SourceInfo> {
+    const entry = await this.create(origin, title);
+    const media = path.join(entry.dir, `media${path.extname(file).toLowerCase()}`);
+    await rename(file, media);
+    await this.work(entry, async () => media);
+    const info = entry.info;
+    if (info.state !== 'ready') {
+      const why = info.error ?? 'Loading was cancelled.';
+      if (this.entries.has(info.id)) await this.remove(info.id);
+      throw new UserError(why);
+    }
+    if (uploader !== null) return this.keep(entry, { ...info, uploader });
+    return info;
+  }
+
   /** Run a load to its end, recording failure in the source instead of throwing. */
   private async work(entry: Entry, obtain: () => Promise<string>): Promise<void> {
     const { info } = entry;

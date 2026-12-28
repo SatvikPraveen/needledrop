@@ -1,7 +1,7 @@
 /** The page: load a source, choose a range, export it or add it to the mix. */
 import { api, API_BASE, ApiError, HOSTED, Unreachable } from '../api.ts';
 import { Player } from '../player.ts';
-import { cleanName, COOKIE_BROWSERS, FORMATS, FORMAT_IDS, LOUDNESS_MAX, LOUDNESS_MIN, MAX_NAME_LENGTH, MAX_PREVIEW_SECONDS, MAX_SAVED_RANGES, type CookieBrowser, type ExportResult, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
+import { STEM_NAMES, cleanName, COOKIE_BROWSERS, FORMATS, FORMAT_IDS, LOUDNESS_MAX, LOUDNESS_MIN, MAX_NAME_LENGTH, MAX_PREVIEW_SECONDS, MAX_SAVED_RANGES, type CookieBrowser, type ExportResult, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
 import { beatFrame, beatPeriod, BEATS_PER_BAR_MAX, BPM_MAX, BPM_MIN, nearestBeat, type BeatGrid } from '../../shared/beats.ts';
 import { formatTime, formatTimeForName, parseTime, usToFrame } from '../../shared/time.ts';
 import { append, bytes, channelsLabel, clear, count, h, loudnessOf, saveBlob } from './dom.ts';
@@ -465,7 +465,7 @@ export async function mount(root: HTMLElement): Promise<void> {
     title.textContent = info.title;
     clear(facts);
     const kbps = m.bitRate ? `, ${Math.round(m.bitRate / 1000)} kbit/s` : '';
-    const from = info.origin.kind === 'url' ? hostOf(info.webpageUrl, info.origin.url) : `file ${info.origin.name}`;
+    const from = info.origin.kind === 'url' ? hostOf(info.webpageUrl, info.origin.url) : info.origin.kind === 'stem' ? `the ${STEM_NAMES[info.origin.stem] ?? info.origin.stem} stem of “${info.origin.of}”, estimated by the model ${info.origin.model}` : `file ${info.origin.name}`;
     append(
       facts,
       `${info.uploader ? `${info.uploader} · ` : ''}${from} · ${m.codec.toUpperCase()}${m.bitsPerSample ? ` ${m.bitsPerSample}-bit` : ''}${kbps}, ${count(m.sampleRate)} Hz, ${channelsLabel(m.channels)} · ${formatTime(info.frames, m.sampleRate)} (${count(info.frames)} frames). `,

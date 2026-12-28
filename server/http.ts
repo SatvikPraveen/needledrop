@@ -20,6 +20,7 @@ import { COOKIE_BROWSERS, FORMATS, MAX_PREVIEW_SECONDS, type CookieBrowser, type
 import { exportSample } from './export.ts';
 import { Mixes, mixFrames, validateMix } from './mix.ts';
 import { peaksFor, readFrames, wav16Bytes, WAV16_MAX_SAMPLES, WAV_HEADER_BYTES } from './pcm.ts';
+import { Stems } from './stems.ts';
 import { Store, UserError, type Limits } from './store.ts';
 import { estimateTempo, MAX_TEMPO_SECONDS } from './tempo.ts';
 import type { Tools } from './tools.ts';
@@ -150,6 +151,8 @@ export async function startApp(opts: AppOptions): Promise<App> {
   await store.load();
   const mixes = new Mixes(opts.dataDir, store, opts.tools);
   await mixes.load();
+  const stems = new Stems(opts.dataDir, store, opts.tools);
+  await stems.load();
   let hosts = new Set<string>();
   let origins = new Set<string>();
   const granted = new Set(opts.extraOrigins ?? []);
@@ -226,12 +229,20 @@ export async function startApp(opts: AppOptions): Promise<App> {
         ffmpeg: opts.tools.ffmpegVersion,
         ffmpegNote: opts.tools.ffmpegNote,
         ytdlp: opts.tools.ytdlpVersion,
+        demucs: opts.tools.demucs !== null,
         maxSourceSeconds: opts.limits.maxSourceSeconds,
         dataDir: opts.dataDir,
       };
       return json(res, 200, health);
     }
     if (parts[0] === 'mix') return mixApi(req, res, parts, q);
+    if (parts[0] === 'stems' && parts.length === 2 && /^[a-f0-9]{12}$/.test(parts[1] ?? '')) {
+      if (method === 'GET') return json(res, 200, stems.get(parts[1]!));
+      if (method === 'DELETE') {
+        await stems.cancel(parts[1]!);
+        return json(res, 200, { ok: true });
+      }
+    }
     if (parts[0] !== 'sources') throw new UserError('Not found.', 404);
 
     if (parts.length === 1) {
@@ -274,6 +285,10 @@ export async function startApp(opts: AppOptions): Promise<App> {
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': peaks.byteLength, 'cache-control': 'no-store' });
       res.end(Buffer.from(peaks.buffer));
       return;
+    }
+
+    if (parts.length === 3 && parts[2] === 'stems' && method === 'POST') {
+      return json(res, 202, await stems.start(id, await readJson(req)));
     }
 
     if (parts.length === 3 && parts[2] === 'ranges' && method === 'PUT') {
@@ -452,6 +467,7 @@ export async function startApp(opts: AppOptions): Promise<App> {
     store,
     close: async () => {
       server.closeAllConnections();
+      await stems.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await store.close();
     },

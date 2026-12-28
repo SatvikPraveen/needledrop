@@ -1,4 +1,5 @@
 import { accessSync, constants } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { run } from './run.ts';
 
@@ -9,6 +10,8 @@ export interface Tools {
   ytdlp: string | null;
   ffmpegVersion: string;
   ytdlpVersion: string | null;
+  /** null when Demucs is not installed: sources cannot be separated into stems. */
+  demucs: string | null;
   /** A sentence for the user when this ffmpeg is older than the one the accuracy tests pass with; null otherwise. */
   ffmpegNote: string | null;
 }
@@ -28,8 +31,8 @@ export function ffmpegNote(version: string): string | null {
   return `This is ffmpeg ${version}. Needledrop's accuracy tests pass with ffmpeg ${TESTED_FFMPEG_MAJOR} or later; older versions leave a few milliseconds of encoder padding at the end of AAC and WebM audio. Upgrade with: brew upgrade ffmpeg`;
 }
 
-/** Homebrew's directories are added because an app started from a GUI does not have them on PATH. */
-const EXTRA_DIRS = ['/opt/homebrew/bin', '/usr/local/bin'];
+/** Homebrew's directories are added because an app started from a GUI does not have them on PATH; ~/.local/bin is where uv and pipx put tools. */
+const EXTRA_DIRS = ['/opt/homebrew/bin', '/usr/local/bin', path.join(os.homedir(), '.local', 'bin')];
 
 function find(name: string, envVar: string): string | null {
   const fromEnv = process.env[envVar];
@@ -61,5 +64,7 @@ export async function locateTools(): Promise<Tools> {
     const y = await run(ytdlp, ['--version'], { captureStdout: true });
     ytdlpVersion = y.code === 0 ? y.stdout.trim() : null;
   }
-  return { ffmpeg, ffprobe, ytdlp: ytdlpVersion ? ytdlp : null, ffmpegVersion, ytdlpVersion, ffmpegNote: ffmpegNote(ffmpegVersion) };
+  // Demucs is only looked for, not started: starting it loads its whole runtime, which takes seconds.
+  const demucs = find('demucs', 'NEEDLEDROP_DEMUCS');
+  return { ffmpeg, ffprobe, ytdlp: ytdlpVersion ? ytdlp : null, ffmpegVersion, ytdlpVersion, demucs, ffmpegNote: ffmpegNote(ffmpegVersion) };
 }

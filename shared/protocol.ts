@@ -22,7 +22,11 @@ export interface MediaFacts {
 export interface SourceInfo {
   id: string;
   createdAt: number;
-  origin: { kind: 'url'; url: string } | { kind: 'file'; name: string };
+  origin:
+    | { kind: 'url'; url: string }
+    | { kind: 'file'; name: string }
+    /** A part separated out of another source by a model: `of` is that source's title. */
+    | { kind: 'stem'; of: string; stem: string; model: string };
   state: SourceState;
   /** 0..1 within the current state, or null when unknown. */
   progress: number | null;
@@ -231,8 +235,51 @@ export interface Health {
   /** Set when this ffmpeg is older than the one the accuracy tests pass with. */
   ffmpegNote: string | null;
   ytdlp: string | null;
+  /** True when Demucs is installed, so sources can be separated into stems. */
+  demucs: boolean;
   maxSourceSeconds: number;
   dataDir: string;
+}
+
+/** What a source is separated into. */
+export const STEM_CHOICES = {
+  all: { label: 'Vocals, drums, bass, other', stems: ['vocals', 'drums', 'bass', 'other'] },
+  vocals: { label: 'Vocals and everything else', stems: ['vocals', 'no_vocals'] },
+} as const;
+export type StemChoice = keyof typeof STEM_CHOICES;
+/** How a stem is called in a title. */
+export const STEM_NAMES: Record<string, string> = { vocals: 'vocals', drums: 'drums', bass: 'bass', other: 'other', no_vocals: 'no vocals' };
+
+/** The model works at this rate, in stereo; so do the stems it gives. */
+export const STEM_RATE = 44100;
+export const STEM_MODEL = 'htdemucs';
+/** Longest source that is separated, in seconds. */
+export const MAX_STEM_SECONDS = 900;
+export const STEM_INSTALL = 'uv tool install demucs --with numpy --with soundfile';
+
+/** A separation, from the request until its stems are loaded as sources. */
+export interface StemJob {
+  id: string;
+  sourceId: string;
+  choice: StemChoice;
+  /** preparing: the source is written out for the model. separating: the model runs. loading: its stems become sources. */
+  state: 'preparing' | 'separating' | 'loading' | 'done' | 'error';
+  /** 0..1 while separating, else null. */
+  progress: number | null;
+  error: string | null;
+  /** The stems, as sources, once done; in the order of the choice. */
+  sources: SourceInfo[];
+  /**
+   * Measured once done: level of (sum of the stems - what the model was given), relative to
+   * what it was given, in dB. Null when that was silence, or when nothing is left (`sumExact`).
+   */
+  residualDb: number | null;
+  /** True when the stems add back up to what the model was given, sample for sample. */
+  sumExact: boolean;
+  /** True when the source had to be converted to 44,100 Hz stereo for the model. */
+  converted: boolean;
+  /** Seconds the model took. */
+  seconds: number | null;
 }
 
 /** Browsers yt-dlp can read a login from. */

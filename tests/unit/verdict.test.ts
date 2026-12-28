@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ExportResult } from '../../shared/protocol.ts';
 import type { MixExportResult } from '../../shared/mix.ts';
-import { db, dbfs, exportVerdict, hostOf, levelNote, mixVerdict, roundingBound, sourceNote } from '../../src/ui/verdict.ts';
+import { db, dbfs, exportVerdict, hostOf, levelNote, loudnessNote, mixLoudnessNote, mixVerdict, roundingBound, sourceNote } from '../../src/ui/verdict.ts';
 
 const base: ExportResult = {
   id: 'abc',
@@ -16,6 +16,7 @@ const base: ExportResult = {
   sourceChannels: 2,
   fadeInFrames: 0,
   fadeOutFrames: 0,
+  loudness: { lufs: -18.3, peak: 0.5, target: null, gainDb: 0, limited: false, beforeLufs: -18.3 },
   verification: { inputFrames: 882_000, sampleRate: 44100, channels: 2, expectedFrames: 882_000, decodedFrames: 882_000, compared: { identical: true, maxAbsDiff: 0, snrDb: null } },
 };
 const withV = (over: Partial<ExportResult>, v: Partial<ExportResult['verification']>): ExportResult => ({ ...base, ...over, verification: { ...base.verification, ...v } });
@@ -89,6 +90,9 @@ describe('mixVerdict', () => {
     masterGainDb: 0,
     protectionGainDb: 0,
     overSamples: 0,
+    lufs: -18.3,
+    loudnessTarget: null,
+    loudnessGainDb: 0,
     clips: [],
     verification: { inputFrames: 66_150, sampleRate: 44100, channels: 2, expectedFrames: 66_150, decodedFrames: 66_150, compared: { identical: true, maxAbsDiff: 0, snrDb: null } },
   };
@@ -138,5 +142,27 @@ describe('mixVerdict', () => {
     expect(db(-3.5)).toBe('−3.5 dB');
     expect(db(2)).toBe('+2.0 dB');
     expect(levelNote({ peak: 0, protectionGainDb: 0, overSamples: 0 })).toBe('It is silent.');
+  });
+});
+
+describe('loudness sentences', () => {
+  const l = { lufs: -18.3, peak: 0.5, target: null, gainDb: 0, limited: false, beforeLufs: -18.3 };
+  it('a sample: what it measures, and what a target did', () => {
+    expect(loudnessNote(l)).toBe('Loudness −18.3 LUFS.');
+    expect(loudnessNote({ ...l, lufs: null, beforeLufs: null })).toBe('');
+    expect(loudnessNote({ ...l, lufs: null, beforeLufs: null, target: -14 })).toBe('Its loudness could not be measured (it is shorter than 0.4 s or too quiet), so its level was left as it is.');
+    expect(loudnessNote({ ...l, target: -18.3 })).toBe('Loudness −18.3 LUFS: already at the target.');
+    expect(loudnessNote({ ...l, lufs: -14, target: -14, gainDb: 4.3 })).toBe('Raised by 4.3 dB, from −18.3 LUFS to −14.0 LUFS.');
+    expect(loudnessNote({ ...l, lufs: -23, target: -23, gainDb: -4.7 })).toBe('Lowered by 4.7 dB, from −18.3 LUFS to −23.0 LUFS.');
+    expect(loudnessNote({ ...l, lufs: -16.2, target: -14, gainDb: 2.1, limited: true })).toBe('Raised by 2.1 dB, from −18.3 LUFS to −16.2 LUFS. The target of −14.0 LUFS would push its highest sample above full scale.');
+    expect(loudnessNote({ ...l, target: -14, limited: true })).toBe('Loudness −18.3 LUFS, left as it is. The target of −14.0 LUFS would push its highest sample above full scale.');
+  });
+  it('a mix: what it measures, and what its target asked for', () => {
+    expect(mixLoudnessNote({ lufs: -18.3, loudnessTarget: null, loudnessGainDb: 0 })).toBe('Loudness −18.3 LUFS.');
+    expect(mixLoudnessNote({ lufs: null, loudnessTarget: null, loudnessGainDb: 0 })).toBe('');
+    expect(mixLoudnessNote({ lufs: null, loudnessTarget: -14, loudnessGainDb: 0 })).toBe('Its loudness could not be measured (it is shorter than 0.4 s or too quiet), so the loudness target did nothing.');
+    expect(mixLoudnessNote({ lufs: -14, loudnessTarget: -14, loudnessGainDb: 4.3 })).toBe('Loudness −14.0 LUFS; the target of −14.0 LUFS asked for a gain of +4.3 dB.');
+    expect(mixLoudnessNote({ lufs: -15.2, loudnessTarget: -14, loudnessGainDb: 4.3 })).toBe('Loudness −15.2 LUFS; the target of −14.0 LUFS asked for a gain of +4.3 dB.');
+    expect(mixLoudnessNote({ lufs: -14, loudnessTarget: -14, loudnessGainDb: 0 })).toBe('Loudness −14.0 LUFS; the target of −14.0 LUFS asked for no change.');
   });
 });

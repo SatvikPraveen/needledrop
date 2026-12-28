@@ -5,7 +5,7 @@
  * The copy on GitHub Pages is built with VITE_API_BASE=http://127.0.0.1:4317: it
  * is only the interface, and calls the server running on the visitor's own machine.
  */
-import type { MixDoc, MixExportRequest, MixExportResult, MixRender } from '../shared/mix.ts';
+import type { MixDoc, MixExportRequest, MixExportResult, MixRender, ClipLoudness } from '../shared/mix.ts';
 import type { CookieBrowser, ExportRequest, ExportResult, Health, SourceInfo } from '../shared/protocol.ts';
 
 export const API_BASE: string = (import.meta.env['VITE_API_BASE'] as string | undefined) ?? '';
@@ -103,6 +103,8 @@ export const api = {
     if (!render) throw new ApiError('The server did not say what it rendered.');
     return { data: new Float32Array(await res.arrayBuffer()), render };
   },
+  /** Loudness of each clip as it sounds in the mix. */
+  clipLoudness: (doc: MixDoc) => call<ClipLoudness[]>('/api/mix/loudness', post(doc)),
   exportMix: (req: MixExportRequest) => call<MixExportResult>('/api/mix/exports', post(req)),
   mixExportUrl: (exportId: string, download = false) => `${API_BASE}/api/mix/exports/${exportId}${download ? '?download' : ''}`,
   mixExportBlob: (exportId: string) => blob(`/api/mix/exports/${exportId}`),

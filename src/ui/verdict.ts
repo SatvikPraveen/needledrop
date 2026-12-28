@@ -1,5 +1,5 @@
 /** Sentences that report what was measured. Kept apart from the DOM so they can be tested. */
-import { FORMATS, type ExportResult, type MediaFacts } from '../../shared/protocol.ts';
+import { FORMATS, type ExportResult, type LoudnessReport, type MediaFacts } from '../../shared/protocol.ts';
 import type { MixExportResult, MixRender } from '../../shared/mix.ts';
 import { count } from './dom.ts';
 
@@ -63,6 +63,29 @@ export function exportVerdict(r: ExportResult): Verdict {
 /** A gain in decibels with its sign, e.g. "−3.5 dB", "+2.0 dB". */
 export function db(x: number): string {
   return `${x < 0 ? '−' : '+'}${Math.abs(x).toFixed(1)} dB`;
+}
+
+/** A loudness, e.g. "−14.0 LUFS". */
+export function lufs(x: number): string {
+  return `${x.toFixed(1).replace('-', '−')} LUFS`;
+}
+
+const UNMEASURABLE = 'shorter than 0.4 s or too quiet';
+
+/** The loudness of an exported sample, and what a loudness target did to it. Empty when there is nothing to say. */
+export function loudnessNote(l: LoudnessReport): string {
+  if (l.lufs === null || l.beforeLufs === null) return l.target === null ? '' : `Its loudness could not be measured (it is ${UNMEASURABLE}), so its level was left as it is.`;
+  if (l.target === null) return `Loudness ${lufs(l.lufs)}.`;
+  const why = ` The target of ${lufs(l.target)} would push its highest sample above full scale.`;
+  if (l.gainDb === 0) return l.limited ? `Loudness ${lufs(l.lufs)}, left as it is.${why}` : `Loudness ${lufs(l.lufs)}: already at the target.`;
+  return `${l.gainDb > 0 ? 'Raised' : 'Lowered'} by ${db(l.gainDb).slice(1)}, from ${lufs(l.beforeLufs)} to ${lufs(l.lufs)}.${l.limited ? why : ''}`;
+}
+
+/** The loudness of a rendered mix, and what its target asked for. */
+export function mixLoudnessNote(r: Pick<MixRender, 'lufs' | 'loudnessTarget' | 'loudnessGainDb'>): string {
+  if (r.lufs === null) return r.loudnessTarget === null ? '' : `Its loudness could not be measured (it is ${UNMEASURABLE}), so the loudness target did nothing.`;
+  if (r.loudnessTarget === null) return `Loudness ${lufs(r.lufs)}.`;
+  return `Loudness ${lufs(r.lufs)}; the target of ${lufs(r.loudnessTarget)} asked for ${r.loudnessGainDb === 0 ? 'no change' : `a gain of ${db(r.loudnessGainDb)}`}.`;
 }
 
 /** What "avoid clipping" did and what is above full scale, as measured on a rendered mix. */

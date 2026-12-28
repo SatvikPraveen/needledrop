@@ -466,10 +466,6 @@ input.time {
   margin-bottom: 8px;
 }
 
-.export-grid #name {
-  grid-column: 2 / -1;
-}
-
 .export button[type="submit"] {
   margin-top: 6px;
 }

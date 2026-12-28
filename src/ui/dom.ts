@@ -54,3 +54,16 @@ export function saveBlob(blob: Blob, filename: string): void {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
+
+/** Loudness targets offered as suggestions under a loudness field; the field takes any value in range. */
+export const loudnessPresets = (): HTMLElement => h('datalist', { id: 'loudness-presets' }, h('option', { value: '-14' }), h('option', { value: '-16' }), h('option', { value: '-23' }));
+
+/** The loudness typed in a field: a number in range, null when empty, undefined (and the field marked) when it is neither. */
+export function loudnessOf(input: HTMLInputElement, min = -40, max = -5): number | null | undefined {
+  input.removeAttribute('aria-invalid');
+  if (input.value.trim() === '' && input.validity.valid) return null;
+  const v = input.value.trim() === '' ? NaN : Number(input.value);
+  if (v >= min && v <= max) return v;
+  input.setAttribute('aria-invalid', 'true');
+  return undefined;
+}

@@ -2,11 +2,11 @@
 import { api, ApiError, HOSTED } from '../api.ts';
 import { MixPlayer } from '../mixplayer.ts';
 import { clipFrames, dbToGain, EMPTY_MIX, fitFades, GAIN_MAX_DB, GAIN_MIN_DB, MAX_FADE_MS, MAX_MIX_CLIPS, PAN_MAX, rescaleFrame, type MixClip, type MixDoc, type MixExportResult } from '../../shared/mix.ts';
-import { FORMATS, FORMAT_IDS, MAX_PREVIEW_SECONDS, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
+import { FORMATS, FORMAT_IDS, LOUDNESS_MAX, LOUDNESS_MIN, MAX_PREVIEW_SECONDS, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
 import { formatTime, msToFrames, parseTime, usToFrame } from '../../shared/time.ts';
-import { append, bytes, channelsLabel, clear, count, h, saveBlob } from './dom.ts';
+import { append, bytes, channelsLabel, clear, count, h, loudnessOf, loudnessPresets, saveBlob } from './dom.ts';
 import { MixTimeline, type TimelineClip } from './timeline.ts';
-import { db, levelNote, mixVerdict } from './verdict.ts';
+import { db, levelNote, lufs, mixLoudnessNote, mixVerdict } from './verdict.ts';
 
 export interface MixPanel {
   panel: HTMLElement;
@@ -47,6 +47,8 @@ export function mountMix(o: MixOptions): MixPanel {
   const rateNote = h('p', { class: 'hint' });
   const masterGain = h('input', { type: 'number', id: 'mix-gain', min: GAIN_MIN_DB, max: GAIN_MAX_DB, step: 0.5, value: 0 });
   const avoidBox = h('input', { type: 'checkbox', id: 'mix-avoid' });
+  const loudnessInput = h('input', { type: 'number', id: 'mix-loudness', min: LOUDNESS_MIN, max: LOUDNESS_MAX, step: 0.1, placeholder: 'unchanged', list: 'loudness-presets', title: 'Empty leaves the level as it is. −14 is common for streaming, −16 for podcasts, −23 for broadcast.' });
+  const matchButton = h('button', { type: 'button', class: 'small', title: 'Change the gain of the other clips so that each is as loud as the picked clip (the first clip when none is picked)', onclick: () => void matchLoudness() }, 'Match clip loudness');
   const crossfade = h('input', { type: 'number', id: 'mix-crossfade', min: 1, max: MAX_FADE_MS, step: 1, value: 2000 });
   const status = h('div', { class: 'status', role: 'status', 'aria-live': 'polite' });
   const formatSelect = h('select', { id: 'mix-format' }, ...FORMAT_IDS.map((f) => h('option', { value: f }, FORMATS[f].label)));
@@ -73,7 +75,10 @@ export function mountMix(o: MixOptions): MixPanel {
       crossfade,
       h('label', { for: 'mix-rate' }, 'Sample rate'),
       rateSelect,
+      h('label', { for: 'mix-loudness' }, 'Mix loudness target (LUFS)'),
+      loudnessInput,
       h('label', { class: 'check', for: 'mix-avoid' }, avoidBox, 'Avoid clipping'),
+      matchButton,
     ),
     rateNote,
     h('p', { class: 'hint' }, 'Avoid clipping lowers the whole mix, only as far as needed, when its highest sample would be above full scale; the amount is reported.'),
@@ -200,6 +205,8 @@ export function mountMix(o: MixOptions): MixPanel {
     showFacts();
     masterGain.value = String(doc.masterGainDb);
     avoidBox.checked = doc.avoidClipping;
+    loudnessInput.value = doc.loudnessTarget === null ? '' : String(doc.loudnessTarget);
+    loudnessInput.removeAttribute('aria-invalid');
 
     const rates = [...new Set(doc.clips.map((c) => sourceOf(c).media!.sampleRate))].sort((a, b) => a - b);
     clear(rateSelect);
@@ -366,7 +373,8 @@ export function mountMix(o: MixOptions): MixPanel {
   }
 
   const fallbackStatus = h('div', { class: 'status', role: 'status', 'aria-live': 'polite' });
-  panel.append(fallbackStatus);
+  // The mix panel is always on the page, so the suggestions for every loudness field live here.
+  panel.append(fallbackStatus, loudnessPresets());
 
   function crossfadeWith(prev: MixClip, c: MixClip): void {
     const asked = Number(crossfade.value);
@@ -474,6 +482,69 @@ export function mountMix(o: MixOptions): MixPanel {
     doc.avoidClipping = avoidBox.checked;
     commit();
   });
+  loudnessInput.addEventListener('change', () => {
+    const target = loudnessOf(loudnessInput);
+    if (target === undefined) {
+      say(status, `A loudness target must be between ${LOUDNESS_MIN} and ${LOUDNESS_MAX} LUFS, or empty to leave the level as it is.`, 'error');
+      return;
+    }
+    say(status, '');
+    doc.loudnessTarget = target;
+    commit();
+  });
+
+  /** Give every other clip the loudness of the picked one, by changing its gain. */
+  async function matchLoudness(): Promise<void> {
+    if (doc.clips.length < 2) {
+      say(status, 'There is one clip: nothing to match it with.');
+      return;
+    }
+    matchButton.disabled = true;
+    say(status, 'Measuring the loudness of each clip…');
+    try {
+      await saving;
+      const before = committed;
+      const found = new Map((await api.clipLoudness(JSON.parse(before) as MixDoc)).map((f) => [f.id, f.lufs]));
+      if (committed !== before) {
+        say(status, 'The mix changed while it was being measured; nothing was matched.');
+        return;
+      }
+      const model = doc.clips.find((c) => c.id === picked) ?? doc.clips[0]!;
+      const number = (c: MixClip) => doc.clips.indexOf(c) + 1;
+      const want = found.get(model.id) ?? null;
+      if (want === null) {
+        say(status, `Clip ${number(model)} is shorter than 0.4 s or too quiet for its loudness to be measured, so the others cannot be matched to it. Pick another clip first.`, 'error');
+        return;
+      }
+      const changed: string[] = [];
+      const skipped: number[] = [];
+      const short: number[] = [];
+      for (const c of doc.clips) {
+        if (c === model) continue;
+        const has = found.get(c.id) ?? null;
+        if (has === null) {
+          skipped.push(number(c));
+          continue;
+        }
+        const asked = Math.round((c.gainDb + want - has) * 10) / 10;
+        const gain = Math.max(GAIN_MIN_DB, Math.min(GAIN_MAX_DB, asked));
+        if (gain !== asked) short.push(number(c));
+        if (gain !== c.gainDb) changed.push(`clip ${number(c)} ${db(gain - c.gainDb)}`);
+        c.gainDb = gain;
+      }
+      commit();
+      say(
+        status,
+        `Matched to clip ${number(model)} at ${lufs(want)}. ${changed.length ? `Gain changed: ${changed.join(', ')}.` : 'No gain had to change.'}` +
+          (skipped.length ? ` Not measurable (shorter than 0.4 s or too quiet), left alone: clip ${skipped.join(', ')}.` : '') +
+          (short.length ? ` The gain limit stopped clip ${short.join(', ')} short of it.` : ''),
+      );
+    } catch (err) {
+      say(status, message(err), 'error');
+    } finally {
+      matchButton.disabled = false;
+    }
+  }
 
   // ---- playing ----
   async function play(): Promise<void> {
@@ -486,7 +557,7 @@ export function mountMix(o: MixOptions): MixPanel {
     try {
       await saving;
       const render = await player.play(JSON.parse(JSON.stringify(doc)) as MixDoc, playhead);
-      if (render) say(status, `Playing the mix as an export will hold it. ${levelNote(render)}${render.masterGainDb !== 0 ? ` Mix gain ${db(render.masterGainDb)}.` : ''}`);
+      if (render) say(status, `Playing the mix as an export will hold it. ${levelNote(render)}${render.masterGainDb !== 0 ? ` Mix gain ${db(render.masterGainDb)}.` : ''} ${mixLoudnessNote(render)}`.trim());
     } catch (err) {
       if (!(err instanceof DOMException && err.name === 'AbortError')) say(status, message(err), 'error');
     }
@@ -547,6 +618,7 @@ export function mountMix(o: MixOptions): MixPanel {
         `${formatTime(r.frames, r.sampleRate)} · ${r.clips.length} ${r.clips.length === 1 ? 'clip' : 'clips'} · ${count(r.sampleRate)} Hz, ${channelsLabel(r.channels)} · ${FORMATS[r.format].label} ${FORMATS[r.format].qualities.find((q) => q.id === r.quality)?.label ?? ''} · ${bytes(r.bytes)}${r.masterGainDb !== 0 ? ` · mix gain ${db(r.masterGainDb)}` : ''}`,
       ),
       h('p', { class: 'verdict' }, verdict.text),
+      mixLoudnessNote(r) && h('p', { class: 'meta loudness' }, mixLoudnessNote(r)),
       resampled.length > 0 &&
         h(
           'ul',

@@ -1,11 +1,11 @@
 /** The page: load a source, choose a range, export it or add it to the mix. */
 import { api, API_BASE, ApiError, HOSTED, Unreachable } from '../api.ts';
 import { Player } from '../player.ts';
-import { COOKIE_BROWSERS, FORMATS, FORMAT_IDS, MAX_PREVIEW_SECONDS, type CookieBrowser, type ExportResult, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
+import { COOKIE_BROWSERS, FORMATS, FORMAT_IDS, LOUDNESS_MAX, LOUDNESS_MIN, MAX_PREVIEW_SECONDS, type CookieBrowser, type ExportResult, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
 import { formatTime, formatTimeForName, parseTime, usToFrame } from '../../shared/time.ts';
-import { append, bytes, channelsLabel, clear, count, h, saveBlob } from './dom.ts';
+import { append, bytes, channelsLabel, clear, count, h, loudnessOf, saveBlob } from './dom.ts';
 import { mountMix } from './mix.ts';
-import { exportVerdict, hostOf, roundingBound, sourceNote } from './verdict.ts';
+import { exportVerdict, hostOf, loudnessNote, roundingBound, sourceNote } from './verdict.ts';
 import { Waveform, type Selection } from './waveform.ts';
 
 const STATE_TEXT: Record<SourceInfo['state'], string> = {
@@ -120,6 +120,7 @@ export async function mount(root: HTMLElement): Promise<void> {
   const formatNote = h('p', { class: 'hint' });
   const fadeIn = h('input', { type: 'number', id: 'fade-in', min: 0, max: 600000, step: 1, value: 0 });
   const fadeOut = h('input', { type: 'number', id: 'fade-out', min: 0, max: 600000, step: 1, value: 0 });
+  const loudnessInput = h('input', { type: 'number', id: 'loudness', min: LOUDNESS_MIN, max: LOUDNESS_MAX, step: 0.1, placeholder: 'unchanged', list: 'loudness-presets', title: 'Empty leaves the level as it is. −14 is common for streaming, −16 for podcasts, −23 for broadcast.' });
   const nameInput = h('input', { type: 'text', id: 'name', autocomplete: 'off', spellcheck: 'false', oninput: () => (nameEdited = true) });
   const exportButton = h('button', { type: 'submit', class: 'primary' }, 'Export sample');
   const exportStatus = h('div', { class: 'status', role: 'status', 'aria-live': 'polite' });
@@ -190,6 +191,8 @@ export async function mount(root: HTMLElement): Promise<void> {
         fadeIn,
         h('label', { for: 'fade-out' }, 'Fade out (ms)'),
         fadeOut,
+        h('label', { for: 'loudness' }, 'Loudness target (LUFS)'),
+        loudnessInput,
         h('label', { for: 'name' }, 'File name'),
         nameInput,
       ),
@@ -658,6 +661,11 @@ export async function mount(root: HTMLElement): Promise<void> {
   async function doExport(): Promise<void> {
     if (!source || !sel) return;
     const id = source.id;
+    const loudnessTarget = loudnessOf(loudnessInput);
+    if (loudnessTarget === undefined) {
+      say(exportStatus, `A loudness target must be between ${LOUDNESS_MIN} and ${LOUDNESS_MAX} LUFS, or empty to leave the level as it is.`, 'error');
+      return;
+    }
     exportButton.disabled = true;
     say(exportStatus, 'Cutting, encoding and checking the file…');
     try {
@@ -669,6 +677,7 @@ export async function mount(root: HTMLElement): Promise<void> {
         fadeInMs: Math.max(0, Number(fadeIn.value) || 0),
         fadeOutMs: Math.max(0, Number(fadeOut.value) || 0),
         name: nameInput.value,
+        loudnessTarget,
       });
       say(exportStatus, '');
       results.prepend(resultCard(id, result));
@@ -693,6 +702,7 @@ export async function mount(root: HTMLElement): Promise<void> {
         `${formatTime(r.start, sr)} to ${formatTime(r.end, sr)} · ${((r.end - r.start) / sr).toFixed(6)} s · ${FORMATS[r.format].label} ${FORMATS[r.format].qualities.find((q) => q.id === r.quality)?.label ?? ''} · ${bytes(r.bytes)}${fades ? ` · ${fades}` : ''}`,
       ),
       h('p', { class: 'verdict' }, verdict.text),
+      loudnessNote(r.loudness) && h('p', { class: 'meta loudness' }, loudnessNote(r.loudness)),
       h('audio', { controls: true, preload: 'metadata', crossorigin: HOSTED && 'anonymous', src: api.exportUrl(id, r.id) }),
       h(
         'div',

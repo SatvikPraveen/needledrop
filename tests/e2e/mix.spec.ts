@@ -155,7 +155,7 @@ test('the mix plays as rendered, a clip drags along the timeline, and clipping i
 
   await page.getByRole('button', { name: 'Play mix' }).click();
   await expect(page.getByRole('button', { name: 'Stop mix' })).toBeVisible();
-  await expect(mixStatus(page)).toHaveText('Playing the mix as an export will hold it. Its highest sample is at 0.0 dBFS.');
+  await expect(mixStatus(page)).toHaveText(/^Playing the mix as an export will hold it\. Its highest sample is at 0\.0 dBFS\. Loudness −?\d+\.\d LUFS\.$/);
   await expect(mixPanel(page).locator('.transport .readout')).not.toHaveText('Playhead 0:00.000');
   // Starting the source stops the mix, and the other way round.
   await page.getByRole('button', { name: 'Play', exact: true }).click();
@@ -313,6 +313,49 @@ test('a clip is split at the playhead, changes are undone and redone, and pan an
   await expect(page.getByLabel('Play clip 1 backwards')).toBeChecked();
   await expect(page.getByLabel('Clip 1 pan', { exact: true })).toHaveValue('100');
   await expect(mixPanel(page).getByRole('button', { name: 'Undo' })).toBeDisabled();
+});
+
+test('loudness is measured, a target is reached with one gain, and clips are matched to one another', async ({ page }) => {
+  await page.goto('/');
+  await load(page);
+
+  // A sample: lowered to a target, and the card says from what to what.
+  await setTime(page, 'Start time', '0:01.000');
+  await setTime(page, 'End time', '0:03.000');
+  const editor = page.locator('.editor');
+  await editor.getByLabel('Loudness target (LUFS)').fill('-20');
+  await editor.getByLabel('Format', { exact: true }).selectOption('wav');
+  await editor.getByRole('button', { name: 'Export sample' }).click();
+  const sample = editor.locator('.result').first();
+  await expect(sample.locator('.loudness')).toHaveText(/^Lowered by \d+\.\d dB, from −?\d+\.\d LUFS to −20\.0 LUFS\.$/);
+  await editor.getByLabel('Loudness target (LUFS)').fill('-2');
+  await editor.getByRole('button', { name: 'Export sample' }).click();
+  // Out of range: the browser holds the form back, and nothing is exported.
+  expect(await editor.getByLabel('Loudness target (LUFS)').evaluate((el: HTMLInputElement) => el.validity.rangeOverflow)).toBe(true);
+  await expect(editor.locator('.result')).toHaveCount(1);
+  await editor.getByLabel('Loudness target (LUFS)').fill('');
+
+  // Two clips of the same sound, one 6 dB down: matching brings the other down to it.
+  await page.getByRole('button', { name: 'Add selection to mix' }).click();
+  await page.getByRole('button', { name: 'Add selection to mix' }).click();
+  const gain2 = page.getByLabel('Clip 2 gain in dB');
+  await gain2.fill('-6');
+  await gain2.press('Tab');
+  await mixPanel(page).getByRole('button', { name: 'Match clip loudness' }).click();
+  await expect(mixStatus(page)).toHaveText(/^Matched to clip 2 at −?\d+\.\d LUFS\. Gain changed: clip 1 −6\.0 dB\.$/);
+  await expect(page.getByLabel('Clip 1 gain in dB')).toHaveValue('-6');
+
+  // The mix: a target that is kept with the mix and reported with the file.
+  const target = page.getByLabel('Mix loudness target (LUFS)');
+  await target.fill('-18');
+  const saved = page.waitForResponse((r) => r.url().endsWith('/api/mix') && r.request().method() === 'PUT');
+  await target.press('Tab');
+  await saved;
+  await page.getByLabel('Mix format').selectOption('wav');
+  await page.getByRole('button', { name: 'Export mix' }).click();
+  await expect(mixPanel(page).locator('.result').first().locator('.loudness')).toHaveText(/^Loudness −18\.0 LUFS; the target of −18\.0 LUFS asked for a gain of −\d+\.\d dB\.$/);
+  await page.reload();
+  await expect(page.getByLabel('Mix loudness target (LUFS)')).toHaveValue('-18');
 });
 
 test('the mix fits a phone', async ({ page }) => {

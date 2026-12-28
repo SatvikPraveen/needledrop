@@ -236,6 +236,7 @@ export async function startApp(opts: AppOptions): Promise<App> {
       return json(res, 200, health);
     }
     if (parts[0] === 'mix') return mixApi(req, res, parts, q);
+    if (parts[0] === 'stems' && parts.length === 1 && method === 'GET') return json(res, 200, { job: stems.current() });
     if (parts[0] === 'stems' && parts.length === 2 && /^[a-f0-9]{12}$/.test(parts[1] ?? '')) {
       if (method === 'GET') return json(res, 200, stems.get(parts[1]!));
       if (method === 'DELETE') {

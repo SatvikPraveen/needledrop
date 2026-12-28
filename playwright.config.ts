@@ -30,7 +30,8 @@ export default defineConfig({
       command: 'rm -rf .data/e2e && npm run build && node server/main.ts --port 4318',
       url: 'http://127.0.0.1:4318/api/health',
       // The hosted copy of the page is served from port 4319 below, standing in for GitHub Pages.
-      env: { NEEDLEDROP_DATA: '.data/e2e', NEEDLEDROP_PAGE_ORIGIN: 'http://127.0.0.1:4319' },
+      // Demucs is stood in for by a script that writes exact fractions of its input.
+      env: { NEEDLEDROP_DATA: '.data/e2e', NEEDLEDROP_PAGE_ORIGIN: 'http://127.0.0.1:4319', NEEDLEDROP_DEMUCS: 'tests/tools/fake-demucs.mjs' },
       reuseExistingServer: false,
       timeout: 120_000,
     },

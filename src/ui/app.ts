@@ -1,7 +1,7 @@
 /** The page: load a source, choose a range, export it or add it to the mix. */
 import { api, API_BASE, ApiError, HOSTED, Unreachable } from '../api.ts';
 import { Player } from '../player.ts';
-import { STEM_NAMES, cleanName, COOKIE_BROWSERS, FORMATS, FORMAT_IDS, LOUDNESS_MAX, LOUDNESS_MIN, MAX_NAME_LENGTH, MAX_PREVIEW_SECONDS, MAX_SAVED_RANGES, type CookieBrowser, type ExportResult, type FormatId, type SourceInfo } from '../../shared/protocol.ts';
+import { MAX_STEM_SECONDS, STEM_CHOICES, STEM_INSTALL, STEM_NAMES, STEM_RATE, cleanName, COOKIE_BROWSERS, FORMATS, FORMAT_IDS, LOUDNESS_MAX, LOUDNESS_MIN, MAX_NAME_LENGTH, MAX_PREVIEW_SECONDS, MAX_SAVED_RANGES, type CookieBrowser, type ExportResult, type FormatId, type SourceInfo, type StemChoice, type StemJob } from '../../shared/protocol.ts';
 import { beatFrame, beatPeriod, BEATS_PER_BAR_MAX, BPM_MAX, BPM_MIN, nearestBeat, type BeatGrid } from '../../shared/beats.ts';
 import { formatTime, formatTimeForName, parseTime, usToFrame } from '../../shared/time.ts';
 import { append, bytes, channelsLabel, clear, count, h, loudnessOf, saveBlob } from './dom.ts';
@@ -174,6 +174,17 @@ export async function mount(root: HTMLElement): Promise<void> {
     rangeStatus,
   );
 
+  // ---- stems ----
+  const stemChoice = h('select', { id: 'stem-choice', 'aria-label': 'What to separate into' }, ...Object.entries(STEM_CHOICES).map(([id, c]) => h('option', { value: id }, c.label)));
+  const stemButton = h('button', { type: 'button', onclick: () => void separate() }, 'Separate into stems');
+  const stemStatus = h('div', { class: 'status', role: 'status', 'aria-live': 'polite' });
+  const stemHint = h('p', { class: 'hint' });
+  const stemsPanel = h('div', { class: 'stems' }, h('h3', {}, 'Stems'), h('div', { class: 'tempo-row' }, stemChoice, stemButton), stemHint, stemStatus);
+  /** Whether the server found Demucs; null until it has answered. */
+  let demucs: boolean | null = null;
+  /** True while a separation is being followed. */
+  let separating = false;
+
   const formatSelect = h('select', { id: 'format' }, ...FORMAT_IDS.map((f) => h('option', { value: f }, FORMATS[f].label)));
   const qualitySelect = h('select', { id: 'quality' });
   const formatNote = h('p', { class: 'hint' });
@@ -224,6 +235,7 @@ export async function mount(root: HTMLElement): Promise<void> {
     exact,
     tempoPanel,
     rangesPanel,
+    stemsPanel,
     h(
       'div',
       { class: 'row' },
@@ -481,6 +493,7 @@ export async function mount(root: HTMLElement): Promise<void> {
     rangeName.value = '';
     say(rangeStatus, '');
     showRanges();
+    showStems();
     showGrid();
     say(tempoStatus, '');
     showGain(1);
@@ -573,6 +586,85 @@ export async function mount(root: HTMLElement): Promise<void> {
     say(editorStatus, '');
     if (edge === 'start') setSelection({ start: Math.max(0, Math.min(frame, sel.end - 1)), end: sel.end });
     else setSelection({ start: sel.start, end: Math.min(source.frames, Math.max(frame, sel.start + 1)) });
+  }
+
+  // ---- stems ----
+  function showStems(): void {
+    stemButton.disabled = stemChoice.disabled = separating || demucs !== true || !source;
+    stemHint.textContent =
+      demucs === false
+        ? `Separating needs Demucs, which is not installed. Install it with “${STEM_INSTALL}” and restart Needledrop.`
+        : `A model (Demucs) on this computer estimates each part and loads it as a source of its own, at ${count(STEM_RATE)} Hz stereo. A stem is an estimate, not samples of the source. It runs on the processor and took about a fifth of the source's length where it was measured (an Apple M-series machine); sources up to ${MAX_STEM_SECONDS / 60} minutes.`;
+  }
+
+  async function separate(): Promise<void> {
+    if (!source || separating) return;
+    try {
+      await followStems(await api.separate(source.id, stemChoice.value as StemChoice));
+    } catch (err) {
+      say(stemStatus, message(err), 'error');
+    }
+  }
+
+  /** Show a separation until it ends. */
+  async function followStems(job: StemJob): Promise<void> {
+    separating = true;
+    showStems();
+    const bar = h('progress', { max: 1 });
+    const text = h('span', {});
+    const cancel = h('button', { type: 'button', class: 'small', onclick: () => void api.cancelStems(job.id).catch(() => {}) }, 'Cancel separation');
+    stemStatus.className = 'status info';
+    clear(stemStatus);
+    append(stemStatus, text, bar, cancel);
+    const of = (await api.source(job.sourceId).catch(() => null))?.title ?? 'a source';
+    try {
+      for (;;) {
+        if (job.state === 'done' || job.state === 'error') break;
+        text.textContent =
+          job.state === 'preparing' ? `Preparing “${of}” for the model…` : job.state === 'loading' ? 'Loading the stems as sources…' : `Separating “${of}”… ${Math.floor((job.progress ?? 0) * 100)}%`;
+        if (job.state === 'separating' && job.progress !== null && job.progress > 0) bar.value = job.progress;
+        else bar.removeAttribute('value');
+        await new Promise((r) => setTimeout(r, 400));
+        try {
+          job = await api.stemJob(job.id);
+        } catch (err) {
+          if (err instanceof ApiError && /No such separation/.test(err.message)) say(stemStatus, 'Cancelled.');
+          else say(stemStatus, message(err), 'error');
+          return;
+        }
+      }
+      if (job.state === 'error') {
+        if (job.error === 'Cancelled.') say(stemStatus, 'Cancelled.');
+        else say(stemStatus, job.error ?? 'The separation failed.', 'error');
+        return;
+      }
+      const sum = job.sumExact
+        ? 'Added together, the stems give back what the model was given, sample for sample.'
+        : job.residualDb === null
+          ? ''
+          : `Added together, the stems differ from what the model was given by ${job.residualDb.toFixed(1)} dB relative to it (measured).`;
+      clear(stemStatus);
+      stemStatus.className = 'status ok';
+      append(
+        stemStatus,
+        h(
+          'span',
+          {},
+          `${job.sources.length} stems of “${of}” are loaded as sources${job.seconds === null ? '' : ` (the model took ${job.seconds.toFixed(0)} s)`}. ${
+            job.converted ? `The source was converted to ${count(STEM_RATE)} Hz stereo for the model, so a stem's frames are not the source's frames.` : 'Frame n of a stem is frame n of the source.'
+          } ${sum}`,
+        ),
+        h(
+          'span',
+          { class: 'stem-open' },
+          ...job.sources.map((s) => h('button', { type: 'button', class: 'small', 'aria-label': `Open the stem ${s.title}`, onclick: () => open(s) }, `Open ${STEM_NAMES[s.origin.kind === 'stem' ? s.origin.stem : ''] ?? s.title}`)),
+        ),
+      );
+      void refreshRecent();
+    } finally {
+      separating = false;
+      showStems();
+    }
   }
 
   // ---- saved ranges ----
@@ -1114,6 +1206,13 @@ export async function mount(root: HTMLElement): Promise<void> {
       const health = await api.health();
       footer.textContent = `Needledrop ${health.version} · ffmpeg ${health.ffmpeg} · yt-dlp ${health.ytdlp ?? 'not installed'} · sources up to ${Math.round(health.maxSourceSeconds / 60)} minutes · decoded audio is kept in ${health.dataDir}${HOSTED ? ` · this page is the interface only; the work is done by the server at ${API_BASE}` : ''}`;
       say(sourceStatus, health.ffmpegNote ?? '');
+      demucs = health.demucs;
+      showStems();
+      // A separation started before this page was loaded is picked up again.
+      void api
+        .currentStemJob()
+        .then(({ job }) => (job && job.state !== 'done' && job.state !== 'error' ? followStems(job) : undefined))
+        .catch(() => {});
       setBusy(false);
       if (!health.ytdlp) {
         setBusy(true);

@@ -14,7 +14,8 @@
  *   that gives anything else fails.
  *
  * Measured with Demucs 4.1.0 (htdemucs) on an Apple M-series processor: about
- * 5 s of audio per second after a few seconds of start-up. How closely the
+ * 5 s of audio per second after a few seconds of start-up (a 10.6 minute film
+ * soundtrack: 119 s, and its stems added back up 26 dB below it). How closely the
  * stems add back up depends on the material: for the full-band pseudo-random
  * test signal (nothing like music) what was left was 20 dB below the signal.
  */
@@ -116,6 +117,11 @@ export class Stems {
     const r = this.jobs.get(id);
     if (!r) throw new UserError('No such separation.', 404);
     return r.job;
+  }
+
+  /** The separation that is running or was last finished, or null. */
+  current(): StemJob | null {
+    return [...this.jobs.values()].at(-1)?.job ?? null;
   }
 
   /** Start separating a source. Returns at once; the job reports the rest. One runs at a time. */

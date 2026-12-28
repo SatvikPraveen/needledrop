@@ -7,7 +7,7 @@
  */
 import type { ClipLoudness, MixDoc, MixExportRequest, MixExportResult, MixRender, SavedMix } from '../shared/mix.ts';
 import type { BeatGrid } from '../shared/beats.ts';
-import type { CookieBrowser, ExportRequest, ExportResult, Health, SavedRange, SourceInfo, TempoResult } from '../shared/protocol.ts';
+import type { CookieBrowser, ExportRequest, ExportResult, Health, SavedRange, SourceInfo, StemChoice, StemJob, TempoResult } from '../shared/protocol.ts';
 
 export const API_BASE: string = (import.meta.env['VITE_API_BASE'] as string | undefined) ?? '';
 /** True for the copy served from somewhere other than the server (GitHub Pages). */
@@ -85,6 +85,12 @@ export const api = {
   tempo: (id: string, start: number, end: number) => call<TempoResult>(`/api/sources/${id}/tempo`, post({ start, end })),
   /** Keep a beat grid with the source, or remove it with null. */
   setGrid: (id: string, grid: BeatGrid | null) => call<SourceInfo>(`/api/sources/${id}/grid`, { ...post(grid), method: 'PUT' }),
+  /** Start separating a source into stems; follow it with `stemJob`. */
+  separate: (id: string, choice: StemChoice) => call<StemJob>(`/api/sources/${id}/stems`, post({ choice })),
+  stemJob: (id: string) => call<StemJob>(`/api/stems/${id}`),
+  /** The separation that is running or was last finished, if any. */
+  currentStemJob: () => call<{ job: StemJob | null }>('/api/stems'),
+  cancelStems: (id: string) => call<{ ok: true }>(`/api/stems/${id}`, { method: 'DELETE' }),
   /** Replace the source's saved ranges with this list. */
   setRanges: (id: string, ranges: SavedRange[]) => call<SourceInfo>(`/api/sources/${id}/ranges`, { ...post(ranges), method: 'PUT' }),
   audioUrl: (id: string) => `${API_BASE}/api/sources/${id}/audio.wav`,

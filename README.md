@@ -33,6 +33,7 @@ browser. Ctrl+C in the terminal stops it. While it runs, that address is the app
 hosted page.
 
 Needs Node 22.18 or later, and on the machine: `ffmpeg` 9 or later (with `ffprobe`) and, for links, `yt-dlp`.
+Separating stems is optional and needs `demucs` as well (see [Stems](#stems)).
 
 ```sh
 brew install ffmpeg yt-dlp
@@ -100,6 +101,30 @@ set it to the origin of your own deployment.
   and leaves out, and counts, the clips whose source has been deleted. Up to 100.
 
 Both live in the server's data folder on your machine, like everything else.
+
+## Stems
+
+"Separate into stems" splits the open source into vocals, drums, bass and other (or vocals and
+everything else) and loads each as a source of its own, to cut, mix, slow down or mute like any
+other.
+
+- **It is optional, and it stays on your machine.** The work is done by
+  [Demucs](https://github.com/adefossez/demucs) (MIT licence), a neural network that Needledrop
+  starts as a program, on the processor; no graphics card and no service is involved. Needledrop
+  does not bundle it. Install it once with `uv tool install demucs --with numpy --with soundfile`
+  (about 650 MB with PyTorch) and restart Needledrop; the first separation downloads the model
+  (tens of MB) from its publisher, which is the only time Demucs uses the network. Without it everything else works and the page says what is
+  missing.
+- **A stem is an estimate, not samples of the source.** The model works at 44,100 Hz stereo. A
+  source in that form is given to it sample for sample, so frame n of a stem is frame n of the
+  source; any other source is converted first, and the page says so. Stems are stored as 32-bit
+  float, never rescaled or clipped, with exactly as many frames as the model was given.
+- **How well they add back up is measured.** After each separation the page reports the level of
+  (sum of the stems − what the model was given). For a 10.6 minute film soundtrack it was 26 dB
+  below the signal.
+- **Time.** About a fifth of the source's length on an Apple M-series processor (10.6 minutes in
+  119 s). One separation runs at a time, sources up to 15 minutes, and it can be cancelled.
+- A stem keeps the source's beat grid.
 
 ## Tempo and beats
 
@@ -262,6 +287,7 @@ shared/     time, sample, mix and beat-grid arithmetic, API types (used by serve
 server/     the local server: store.ts (fetch, probe, decode), pcm.ts (frames, peaks, WAV view),
             export.ts (cut, encode, verify), mix.ts (sum clips, resample, keep the mix),
             loudness.ts (the EBU R128 meter), tempo.ts (tempo estimate), stretch.ts (time-stretch),
+            stems.ts (runs Demucs, loads its stems as sources),
             http.ts (routes and guards), main.ts (entry)
 src/        the page: ui/app.ts, ui/waveform.ts, ui/mix.ts, ui/timeline.ts, player.ts,
             mixplayer.ts, api.ts

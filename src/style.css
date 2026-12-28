@@ -595,8 +595,14 @@ canvas.timeline {
   font-size: 16px;
 }
 
+/* The same height as the fields beside it. */
+.tempo-field input.time {
+  font-size: inherit;
+}
+
 .tempo,
-.saved-ranges {
+.saved-ranges,
+.stems {
   margin-top: 14px;
   padding-top: 4px;
   border-top: 1px solid var(--line);
@@ -664,6 +670,17 @@ canvas.timeline {
   margin: 0;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+.stems select {
+  max-width: 260px;
+}
+
+.stem-open {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
 }
 
 .mix-saved {

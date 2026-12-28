@@ -1,5 +1,15 @@
 # Changes
 
+## 0.6.0 — 2026-12-28
+
+Stems.
+
+- "Separate into stems": vocals, drums, bass and other (or vocals and the rest) of a source, each loaded as a
+  source. Done by Demucs on this machine's processor when it is installed; optional, not bundled.
+- Stems of a 44,100 Hz stereo source line up with it frame for frame; other sources are converted first and the
+  page says so. How far the stems are from adding back up is measured and shown.
+- A separation can be cancelled, and is picked up again by a page that is reloaded while it runs.
+
 ## 0.5.0 — 2026-12-28
 
 A library.

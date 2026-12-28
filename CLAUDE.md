@@ -21,6 +21,11 @@ calls the server on the visitor's machine.
   Each beat is rounded to a frame from the anchor, never accumulated.
 - A saved range is two frame numbers and a name in the source's `meta.json`; a saved mix is a mix document in
   `saved-mixes/`. Both are validated like anything else the page sends, and written by rename.
+- Stems (`server/stems.ts`) come from the `demucs` program, found on the machine like yt-dlp and never bundled
+  or required; it runs on the processor (`-d cpu`), one job at a time. A stem is called an estimate wherever it
+  is shown. Stems are float, never rescaled (`--clip-mode none`), exactly as long as what the model was given,
+  and their sum is compared with it by measurement. Tests use `tests/tools/fake-demucs.mjs`;
+  `NEEDLEDROP_REAL_DEMUCS=1` also runs the real one.
 - Level is measured, never assumed: peak and samples above full scale come from the rendered mix.
 - Loudness is what ffmpeg's EBU R128 meter reports (`server/loudness.ts`), null when there is nothing to measure.
   A loudness target is one gain for the whole sample or mix, never dynamics processing, and the result is
@@ -28,7 +33,8 @@ calls the server on the visitor's machine.
 - Every export is decoded again and compared with what was encoded. Report what was measured, not what is expected.
 - The server listens on 127.0.0.1 only and keeps the Host and Origin checks in `server/http.ts`. CORS is granted
   by exact match to the hosted page's origin (package.json `homepage`) and to nothing else. Never a wildcard.
-- No analytics, no telemetry, no remote assets. The page talks only to the Needledrop server; only yt-dlp contacts the site of a link.
+- No analytics, no telemetry, no remote assets. The page talks only to the Needledrop server; only yt-dlp contacts the site of a link
+  (and Demucs, when installed, downloads its model once).
 - Programs are started without a shell, and a link is passed to yt-dlp after `--`.
 - Apache-2.0 (LICENSE, NOTICE). Nothing third-party is bundled; if that ever changes, its licence text and a
   notice come with it in the same pull request.

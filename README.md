@@ -9,8 +9,8 @@ Paste a YouTube link (or any link yt-dlp can read, or drop a file), mark a range
 3:10.000 to 3:30.000, and export exactly that range. Or add several ranges, from one source or
 many, to a mix: place them to the frame, overlap and crossfade them, and export the result. A personal tool.
 
-Interface: **https://satvikpraveen.github.io/needledrop/** (it needs the Needledrop server
-running on your own machine; see [The hosted page](#the-hosted-page)).
+The hosted page linked at the top of this repository needs the Needledrop server running on your
+own machine; see [The hosted page](#the-hosted-page).
 
 <p align="center">
   <picture>
